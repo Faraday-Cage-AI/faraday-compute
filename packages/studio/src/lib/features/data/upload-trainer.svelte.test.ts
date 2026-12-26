@@ -343,6 +343,10 @@ function show(
 }
 const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
+const unfold = (name: string) => page.getByText(name, { exact: true }).click();
+const openSettings = () => unfold("Settings");
+const openTools = () => unfold("More examples and comparisons");
+const openDetails = () => unfold("What this covers");
 const pick = () =>
     page
         .getByLabelText(/CSV, TSV/)
@@ -570,9 +574,11 @@ it("explains the limit of exact grading before supervised training", async () =>
     const { h, pick, check } = savedCluster();
     await pick();
     await check.click();
+    await openDetails();
     await expect
         .element(page.getByText("Exact match can fail a good paraphrase."))
         .toBeVisible();
+    await openTools();
     await expect.element(button("Compare replies blind")).toBeEnabled();
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
@@ -583,6 +589,7 @@ it("keeps reviewed preferences as pairs for the DPO quote", async () => {
     const { h, pick, check } = savedCluster(true);
     await pick();
     await check.click();
+    await openDetails();
     await expect
         .element(page.getByText(/Exact match can fail a good paraphrase/))
         .toBeVisible();
@@ -899,7 +906,7 @@ it("requires fresh rights when a sample becomes company data", async () => {
     await page.getByLabelText("Reviewer").fill("Reviewer");
     await page.getByRole("checkbox", { name: /I reviewed/ }).click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const [upload] = writesOf(h.calls);
     expect(JSON.parse(String(upload.options.body))).toMatchObject({
         evidence_kind: "customer",
@@ -1112,9 +1119,7 @@ it.each([
         await expect
             .element(page.getByRole("combobox", { name: "GPU", exact: true }))
             .not.toBeInTheDocument();
-        await expect
-            .element(button("Start training on AWS"))
-            .not.toBeInTheDocument();
+        await expect.element(button("Start training")).not.toBeInTheDocument();
         await expect.element(page.getByText(/ending in 4321/)).toBeVisible();
         const posts = writesOf(h.calls);
         expect(posts.map((c) => c.path)).toEqual([
@@ -1222,7 +1227,9 @@ it("saves and stops on a customer GPU pool without silently adding requests", as
     await approval.click();
     await button("Save and check evals").click();
     const choice = page.getByLabelText("After evaluation");
+    await openSettings();
     await choice.selectOptions("0");
+    await openDetails();
     await expect.element(page.getByText(/No inference hold/)).toBeVisible();
     await expect.element(choice).toHaveValue("0");
     await page.getByLabelText("Time limit per stage").selectOptions("600");
@@ -1608,6 +1615,7 @@ it("reviews stock balance separately before submitting the selected order recipe
     await button("Save and check evals").click();
     await button("Include stock balance").click();
     await expect.element(button("Use original inputs")).toBeVisible();
+    await openSettings();
     await page
         .getByRole("combobox", { name: "GPU", exact: true })
         .selectOptions("ml.g5.xlarge");
@@ -1618,7 +1626,7 @@ it("reviews stock balance separately before submitting the selected order recipe
         true,
     );
     expect(calls.some((c) => c.path === "/v1/managed-runs")).toBe(false);
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)).recipe
@@ -1642,7 +1650,7 @@ it("projects only approved examples and asks separately before paying for AWS", 
     expect(writesOf(h.calls)).toHaveLength(0);
     await consent.click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const posts = writesOf(h.calls);
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
@@ -1654,7 +1662,7 @@ it("projects only approved examples and asks separately before paying for AWS", 
     expect(JSON.parse(data).rows).toHaveLength(59);
     expect(JSON.parse(data).evidence_kind).toBe("customer");
     expect(JSON.parse(data).rows[0].group).toMatch(/^[a-f0-9]{64}$/);
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(close).toHaveBeenCalledOnce();
     expect(writesOf(h.calls)).toHaveLength(4);
@@ -1671,9 +1679,9 @@ it("requires another review when the profile changes before an upload starts", a
     await page.getByLabelText("Approval reference").fill("Approved policy");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     h.studio.managed.catalog!.compute = { profile_sha256: "d".repeat(64) };
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     await expect
         .element(page.getByText(/Compute settings changed/))
         .toBeVisible();
@@ -1690,23 +1698,22 @@ it("resets the quote when the GPU changes and submits only the reviewed placemen
     await page.getByLabelText("Approval reference").fill("Approved policy");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
     ).not.toHaveProperty("instance_type");
+    await openSettings();
     await page
         .getByRole("combobox", { name: "GPU", exact: true })
         .selectOptions("ml.g5.xlarge");
-    await expect
-        .element(button("Start training on AWS"))
-        .not.toBeInTheDocument();
+    await expect.element(button("Start training")).not.toBeInTheDocument();
     await button("Review run").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body))
             .instance_type,
     ).toBe("ml.g5.xlarge");
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body))
@@ -1729,7 +1736,7 @@ it.each(["accept", "decline", "changed"])(
         await button("Try a messy sample").click();
         await page.getByRole("checkbox").click();
         await button("Save and check evals").click();
-        const start = button("Start training on AWS");
+        const start = button("Start training");
         await expect.element(start).toBeEnabled();
         const retry = page.getByRole("checkbox", { name: /Retry once/ });
         if (mode === "changed") {
@@ -1739,8 +1746,17 @@ it.each(["accept", "decline", "changed"])(
             await expect
                 .element(page.getByText(/\$3.94 total limit with retry/))
                 .toBeVisible();
+            const headline = (usd: string) =>
+                expect
+                    .element(page.getByText(usd, { exact: true }))
+                    .toBeVisible();
+            await headline("$2.69");
             await retry.click();
-            if (mode === "decline") await retry.click();
+            await headline("$3.94");
+            if (mode === "decline") {
+                await retry.click();
+                await headline("$2.69");
+            }
         }
         expect(
             writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),
@@ -1766,7 +1782,7 @@ it("shows the missing shipment threshold before reserving a GPU", async () => {
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
     await expect.element(page.getByText(/Training is blocked/)).toBeVisible();
-    await expect.element(button("Start training on AWS")).toBeDisabled();
+    await expect.element(button("Start training")).toBeDisabled();
     expect(writesOf(h.calls).at(-1)?.path).toBe(
         "/v1/managed-runs/prepare?include_blocked=true&include_capacity_retry=true",
     );
@@ -1791,10 +1807,11 @@ it("keeps short answers optional for company files and replaces the quote before
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
     const quick = page.getByRole("checkbox", { name: "Short answers" });
+    await openSettings();
     await expect.element(quick).not.toBeChecked();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     await quick.click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const posts = writesOf(h.calls);
     expect(posts).toHaveLength(4);
     expect(
@@ -1805,7 +1822,7 @@ it("keeps short answers optional for company files and replaces the quote before
         short_answers: true,
         max_steps: 64,
     });
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     const launch = JSON.parse(String(writesOf(h.calls)[4].options.body));
     expect(launch).toMatchObject({
         model: "qwen3-06b",
@@ -1819,17 +1836,16 @@ it("reviews LoRA edits on the saved dataset and starts only the exact new recipe
     await button("Try a messy sample").click();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const last = () =>
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body));
     expect(last().max_steps).toBeUndefined();
+    await openSettings();
     await page.getByText(/LoRA settings/).click();
     const batch = page.getByLabelText("Batch size");
     await batch.fill("33");
     await expect.element(page.getByRole("alert")).toHaveTextContent(/1 to 32/);
-    await expect
-        .element(button("Start training on AWS"))
-        .not.toBeInTheDocument();
+    await expect.element(button("Start training")).not.toBeInTheDocument();
     await expect.element(button("Review run")).toBeDisabled();
     await batch.fill("8");
     await page.getByLabelText("Gradient accumulation").fill("4");
@@ -1837,7 +1853,7 @@ it("reviews LoRA edits on the saved dataset and starts only the exact new recipe
     await page.getByLabelText("LoRA rank").fill("8");
     expect(writesOf(h.calls)).toHaveLength(3);
     await button("Review run").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const expected = {
         max_steps: 950,
         batch_size: 8,
@@ -1846,7 +1862,7 @@ it("reviews LoRA edits on the saved dataset and starts only the exact new recipe
     };
     expect(last()).toMatchObject(expected);
     const id = last().id;
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     expect(last()).toMatchObject({ id, recipe: expected });
 });
@@ -1856,19 +1872,18 @@ it("rejects an estimate for another batch size and clears overrides on reset", a
     await button("Try a messy sample").click();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
+    await openSettings();
     await page.getByText(/LoRA settings/).click();
     await page.getByLabelText("Batch size").fill("8");
     await button("Review run").click();
     await expect
         .element(page.getByRole("alert"))
         .toHaveTextContent("Settings changed");
-    await expect
-        .element(button("Start training on AWS"))
-        .not.toBeInTheDocument();
+    await expect.element(button("Start training")).not.toBeInTheDocument();
     await button("Reset to defaults").click();
     await button("Review run").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)).batch_size,
     ).toBeUndefined();
@@ -1882,10 +1897,11 @@ it("quotes the compact preset for the synthetic practice file without spending",
     await button("Try a messy sample").click();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
+    await openSettings();
     await expect
         .element(page.getByRole("checkbox", { name: "Short answers" }))
         .toBeChecked();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     await expect
         .element(page.getByText(/LoRA settings/))
         .not.toBeInTheDocument();
@@ -1905,7 +1921,9 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     await button("Save and check evals").click();
     const choice = page.getByLabelText("After evaluation");
     await expect.element(choice).toBeEnabled();
+    await openSettings();
     await choice.selectOptions("4");
+    await openDetails();
     await expect.element(page.getByText(/for 4 requests/)).toBeVisible();
     await expect.element(choice).toHaveValue("4");
     await expect
@@ -1915,14 +1933,14 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     await expect.element(page.getByText(/No inference hold/)).toBeVisible();
     await expect.element(choice).toHaveValue("0");
     await page.getByLabelText("Time limit per stage").selectOptions("720");
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
     ).toMatchObject({
         stage_limit_seconds: 720,
         serving_requests: 0,
     });
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     const posts = writesOf(h.calls);
     expect(posts.at(-1)?.path).toBe("/v1/managed-runs");
     expect(JSON.parse(String(posts.at(-1)?.options.body))).toMatchObject({
@@ -1970,12 +1988,13 @@ it("refreshes changed GPU prices without saving the uploaded data twice", async 
     await button("Try feedback pairs").click();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    const start = button("Start training on AWS");
+    const start = button("Start training");
     await expect.element(page.getByText(/GPU prices changed/)).toBeVisible();
     await expect.element(start).not.toBeInTheDocument();
     expect(refreshes).toBe(1);
     await button("Review run").click();
     await expect.element(start).toBeEnabled();
+    await openDetails();
     await page.getByText(/^GPU prices ·/).click();
     await expect
         .element(page.getByText(/ml.g5.xlarge · Training \$1\.5\/h/))
@@ -2021,7 +2040,7 @@ it.each([false, true])(
         await button("Try feedback pairs").click();
         await page.getByRole("checkbox").click();
         await button("Save and check evals").click();
-        const start = button("Start training on AWS");
+        const start = button("Start training");
         await expect
             .element(page.getByText("Inference requests · 2 of 32"))
             .toBeVisible();
@@ -2053,6 +2072,7 @@ it.each([false, true])(
             await expect.element(start).not.toBeInTheDocument();
             return;
         }
+        await openDetails();
         await expect.element(page.getByText(/for 2 requests/)).toBeVisible();
         await start.click();
         const submitted = posts().filter((c) => c.path === "/v1/managed-runs");
@@ -2111,7 +2131,7 @@ it("requires a full test quote before starting DPO with new wording", async () =
         false,
     );
     await button("Review run").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const posts = writesOf(h.calls).map((c) =>
         JSON.parse(String(c.options.body)),
     );
@@ -2128,7 +2148,7 @@ it("checks the development split before opening a blind comparison for an upload
     await expect.element(page.getByText("60 ready")).toBeVisible();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const normal = h.route;
     h.route = async (url, options) =>
         url === "/v1/environments/from-dataset"
@@ -2138,6 +2158,7 @@ it("checks the development split before opening a blind comparison for an upload
                   files: { "dev.tasks.jsonl": "c".repeat(64) },
               })
             : normal(url, options);
+    await openTools();
     await button("Compare replies blind").click();
     await expect
         .element(page.getByText(/development examples changed/))
@@ -2154,7 +2175,7 @@ it("uses pairs for DPO and prices the reward step separately before RLHF", async
     await expect.element(page.getByText("60 ready")).toBeVisible();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const writes = () =>
         writesOf(h.calls)
             .filter((c) => !c.path.endsWith("/eval-check"))
@@ -2165,6 +2186,7 @@ it("uses pairs for DPO and prices the reward step separately before RLHF", async
     });
     expect(writes()[1]).toMatchObject({ method: "dpo", model: "preference" });
     await page.getByLabelText("Training method").selectOptions("reward");
+    await openDetails();
     await expect.element(page.getByText(/RLHF step 1/)).toBeVisible();
     expect(writes()[2]).toMatchObject({
         method: "reward",
@@ -2179,6 +2201,7 @@ it("uses pairs for DPO and prices the reward step separately before RLHF", async
             tool_calling: "disabled",
         }),
     ];
+    await openTools();
     await button("Compare models").click();
     await vi.waitFor(() =>
         expect(h.studio.form?.title).toBe("Benchmark models"),
@@ -2228,7 +2251,7 @@ it("repairs a missing answer and combines fields without sending the raw export"
     expect(writesOf(h.calls)).toHaveLength(0);
     await consent.click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const payload = String(writesOf(h.calls)[0].options.body);
     expect(payload).not.toMatch(/do-not-send|buyer@|internal.csv|Notes/);
     expect(JSON.parse(payload).rows[2]).toMatchObject({
@@ -2243,10 +2266,9 @@ it("reviews generated inputs and replaces the original quote before launch", asy
     await button("Try a messy sample").click();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
+    await openTools();
     await button("Preview examples").click();
-    await expect
-        .element(button("Start training on AWS"))
-        .not.toBeInTheDocument();
+    await expect.element(button("Start training")).not.toBeInTheDocument();
     await expect.element(button("Approve 0 for training")).toBeDisabled();
     const wrapped = page.getByText(/"request":"Order 1 has an active hold."/);
     await expect.element(button("Show full inputs")).toBeVisible();
@@ -2257,7 +2279,7 @@ it("reviews generated inputs and replaces the original quote before launch", asy
     await page.getByRole("checkbox", { name: "Use variant of row 2" }).click();
     await button("Approve 1 for training").click();
     await expect.element(page.getByText(/1 synthetic training/)).toBeVisible();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const posts = writesOf(h.calls);
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
@@ -2278,7 +2300,7 @@ it("reviews generated inputs and replaces the original quote before launch", asy
     expect(JSON.parse(String(posts[6].options.body)).dataset).toBe(
         "f".repeat(64),
     );
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     await vi.waitFor(() => expect(writesOf(h.calls)).toHaveLength(8));
     expect(
         JSON.parse(String(writesOf(h.calls)[7].options.body)).source.id,
@@ -2294,9 +2316,7 @@ it("blocks stale checks and retries the exact dataset without resaving or spendi
         .element(page.getByRole("alert"))
         .toHaveTextContent(/different dataset/);
     expect(writesOf(h.calls)).toHaveLength(2);
-    await expect
-        .element(button("Start training on AWS"))
-        .not.toBeInTheDocument();
+    await expect.element(button("Start training")).not.toBeInTheDocument();
     await button("Retry eval check").click();
     await expect.element(page.getByText(/7 of 10/)).toBeVisible();
     await expect
@@ -2308,7 +2328,7 @@ it("blocks stale checks and retries the exact dataset without resaving or spendi
     await expect
         .element(page.getByText(/Harbor 0.28.0 replayed 3/))
         .toBeVisible();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const path = "/v1/data/datasets/" + "d".repeat(64) + "/eval-check";
     expect(writesOf(h.calls).map((c) => c.path)).toEqual([
         "/v1/data/reviewed-uploads",
@@ -2462,7 +2482,7 @@ it("suggests SFT on sparse feedback and switches to RLHF only for confirmed pair
         .click();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     expect(JSON.parse(String(writesOf(h.calls)[2].options.body))).toMatchObject(
         {
             method: "auto",
@@ -2471,11 +2491,12 @@ it("suggests SFT on sparse feedback and switches to RLHF only for confirmed pair
             feedback_ref: "Reviewed feedback",
         },
     );
+    await openSettings();
     await page.getByLabelText("Base model").selectOptions("other-scorer");
     await page
         .getByRole("checkbox", { name: /A human reviewed each preference/ })
         .click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     expect(
         JSON.parse(String(writesOf(h.calls).at(-1)?.options.body)),
     ).toMatchObject({
@@ -2605,6 +2626,7 @@ it("clears the previous selection before approving a changed shipment decision",
     await button("Try a messy sample").click();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
+    await openTools();
     await button("Preview examples").click();
     const row = page.getByRole("checkbox", { name: "Use variant of row 2" });
     await row.click();
@@ -2617,7 +2639,7 @@ it("clears the previous selection before approving a changed shipment decision",
     await expect.element(button("Approve 0 for training")).toBeDisabled();
     await row.click();
     await button("Approve 1 for training").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const mutations = writesOf(h.calls).filter((p) =>
         p.path.endsWith("/training-variants"),
     );
@@ -2650,9 +2672,8 @@ it("shows the plan at capacity and requires a separate start after rechecking", 
             ),
         )
         .toBeVisible();
-    await expect
-        .element(button("Start training on AWS"))
-        .not.toBeInTheDocument();
+    await expect.element(button("Start training")).not.toBeInTheDocument();
+    await openDetails();
     await page.getByText("Run plan · $2.69 limit").click();
     await expect
         .element(page.getByText("$1.17", { exact: true }))
@@ -2668,11 +2689,11 @@ it("shows the plan at capacity and requires a separate start after rechecking", 
     await page.getByLabelText("Compare settings").selectOptions(matching.id);
     await expect.element(button("Review saved model")).toBeEnabled();
     await button("Recheck availability").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     expect(
         writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),
     ).toHaveLength(0);
-    await button("Start training on AWS").click();
+    await button("Start training").click();
     await vi.waitFor(() => expect(detail).toHaveBeenCalledOnce());
     const submitted = writesOf(h.calls).filter(
         (c) => c.path === "/v1/managed-runs",
@@ -2841,7 +2862,7 @@ it.each([
         await button("Try feedback pairs").click();
         await page.getByRole("checkbox").click();
         await button("Save and check evals").click();
-        const start = button("Start training on AWS");
+        const start = button("Start training");
         const shorter = button("Preview 6 min per stage");
         if (scenario === "stale balance") {
             await expect
@@ -2946,7 +2967,7 @@ it.each(["found", "check", "retry"] as const)(
         await button("Try a messy sample").click();
         await page.getByRole("checkbox").click();
         await button("Save and check evals").click();
-        await button("Start training on AWS").click();
+        await button("Start training").click();
         expect(id).not.toBe("");
         await expect.poll(() => checks).toBe(1);
         if (mode !== "found") {
@@ -3062,7 +3083,7 @@ it("pins the reviewed AWS upload and quotes both replies for DPO without startin
     await page.getByRole("checkbox", { name: /I reviewed/ }).click();
     expect(writesOf(h.calls)).toHaveLength(0);
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const posts = writesOf(h.calls);
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/reviewed-uploads",
@@ -3127,7 +3148,7 @@ it("keeps unranked responses local until explicit approval and never promotes ti
     await page.getByLabelText("Approval reference").fill("Reviewed pairs");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const data = JSON.parse(String(writesOf(h.calls)[0].options.body));
     expect(data.evidence_kind).toBe("customer");
     expect(data.rows.map((r: { prompt: string }) => r.prompt)).toEqual([
@@ -3211,7 +3232,7 @@ it("lets an SFT-only workspace stop early and sends no rejected or unreviewed te
     await page.getByRole("checkbox").click();
     expect(writesOf(h.calls)).toHaveLength(0);
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const data = JSON.parse(String(writesOf(h.calls)[0].options.body));
     expect(data.rows).toHaveLength(3);
     expect(data.rows[2]).toMatchObject({
@@ -3398,7 +3419,7 @@ it.each(["include", "omit", "match"] as const)(
             .fill("Reviewed replies");
         await page.getByRole("checkbox").click();
         await button("Save and check evals").click();
-        await expect.element(button("Start training on AWS")).toBeEnabled();
+        await expect.element(button("Start training")).toBeEnabled();
         const upload = JSON.parse(String(writesOf(h.calls)[3].options.body));
         expect(upload.rows.map((r: { prompt: string }) => r.prompt)).toEqual(
             expected,
@@ -3471,7 +3492,7 @@ it("drafts only approved prompts and keeps the rank and upload approvals separat
     await page.getByLabelText("Approval reference").fill("Reviewed drafts");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const upload = JSON.parse(String(writesOf(h.calls)[3].options.body));
     expect(upload.rows).toHaveLength(3);
     for (const row of upload.rows) {
@@ -3617,7 +3638,7 @@ it("starts independent questions only after the reviewer confirms and keeps a tr
     await page.getByLabelText("Approval reference").fill("Approved for test");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const saved = JSON.parse(String(writesOf(h.calls)[0].options.body));
     expect(saved.evidence_kind).toBe("customer");
     expect(saved.rows.map((r: { prompt: string }) => r.prompt)).toEqual([
@@ -3686,7 +3707,7 @@ it("maps an unanswered export, previews only selected facts and lets the reviewe
     await page.getByLabelText("Approval reference").fill("Approved for test");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const saved = JSON.parse(String(writesOf(h.calls)[0].options.body));
     expect(saved.rows.map((r: { prompt: string }) => r.prompt)).toEqual([
         "First Closed",
@@ -3804,7 +3825,7 @@ it("reviews two imported replies with row facts without promoting the status col
     await page.getByLabelText("Approval reference").fill("Approved for test");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const saved = JSON.parse(String(writesOf(h.calls)[0].options.body));
     expect(saved.rows.map((r: { answer: string }) => r.answer)).toEqual(
         choices,
@@ -3870,7 +3891,7 @@ it("keeps the selected facts on return and saves edits as assisted answers witho
     await page.getByLabelText("Approval reference").fill("Approved for test");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const { rows } = JSON.parse(String(writesOf(h.calls)[0].options.body));
     expect(rows).toHaveLength(3);
     expect(rows[0]).toMatchObject({
@@ -3938,11 +3959,10 @@ async function startFollowUps() {
     await button("Try a messy sample").click();
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
+    await openTools();
     await button("Add follow-ups").click();
-    await expect
-        .element(button("Start training on AWS"))
-        .not.toBeInTheDocument();
+    await expect.element(button("Start training")).not.toBeInTheDocument();
     return h;
 }
 it("adds one reviewed custom follow-up to training and checks a new quote without sending the original file", async () => {
@@ -3980,7 +4000,7 @@ it("adds one reviewed custom follow-up to training and checks a new quote withou
         .getByRole("checkbox", { name: /I reviewed these replies/ })
         .click();
     await save.click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const posts = writesOf(h.calls).slice(3);
     expect(posts.map((p) => p.path)).toEqual([
         "/v1/data/datasets/" + "d".repeat(64) + "/follow-ups/preview",
@@ -4040,7 +4060,7 @@ it("refuses a preview with a different final-test fingerprint", async () => {
         .element(page.getByLabelText("Your answer"))
         .not.toBeInTheDocument();
     await button("Keep original dataset").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     expect(writesOf(h.calls)).toHaveLength(4);
 });
 
@@ -4053,7 +4073,8 @@ it("drafts only the approved follow-up and preserves the edit and model credit t
     await page.getByLabelText("Approval reference").fill("Approved policy");
     await page.getByRole("checkbox").click();
     await button("Save and check evals").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
+    await openTools();
     await button("Add follow-ups").click();
     await page.getByLabelText("Situation").selectOptions("custom");
     await page
@@ -4086,7 +4107,7 @@ it("drafts only the approved follow-up and preserves the edit and model credit t
         .getByRole("checkbox", { name: /I reviewed these replies/ })
         .click();
     await button("Save training version").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const posts = writesOf(h.calls);
     const saved = posts.find((p) => p.path.endsWith("/follow-ups"))!;
     expect(JSON.parse(String(saved.options.body)).replies).toEqual([
@@ -4110,6 +4131,7 @@ it("hides follow-ups for exact-match labels when reopening a dataset", async () 
         .element(button("Start training on Google Cloud GKE"))
         .toBeEnabled();
     await expect.element(button("Add follow-ups")).not.toBeInTheDocument();
+    await openTools();
     await button("Preview examples").click();
     await page.getByRole("checkbox", { name: "Use variant of row 2" }).click();
     await button("Approve 1 for training").click();
@@ -4131,6 +4153,7 @@ it("saves follow-ups after reopening a customer cluster upload with an operator 
     expect(h.studio.session?.email).toBeFalsy();
     await pick();
     await check.click();
+    await openTools();
     await button("Add follow-ups").click();
     await button("Preview follow-ups").click();
     await page
@@ -4233,9 +4256,7 @@ it("recovers distinct decisions, adds approved context and rechecks the augmente
     await button("Save and check evals").click();
     const pick = page.getByRole("checkbox", { name: "Use variant of row 2" });
     await expect.element(pick).toBeVisible();
-    await expect
-        .element(button("Start training on AWS"))
-        .not.toBeInTheDocument();
+    await expect.element(button("Start training")).not.toBeInTheDocument();
     const sent = writesOf(h.calls);
     const payload = JSON.parse(String(sent[0].options.body));
     expect(JSON.stringify(payload)).not.toMatch(/canary|Notes/);
@@ -4252,7 +4273,7 @@ it("recovers distinct decisions, adds approved context and rechecks the augmente
     });
     await pick.click();
     await button("Approve 1 for training").click();
-    await expect.element(button("Start training on AWS")).toBeEnabled();
+    await expect.element(button("Start training")).toBeEnabled();
     const requests = writesOf(h.calls);
     expect(requests.at(-2)?.path).toContain("f".repeat(64) + "/eval-check");
     expect(requests.at(-1)?.path).toContain("managed-runs/prepare");

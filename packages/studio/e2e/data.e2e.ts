@@ -278,7 +278,7 @@ test("a messy file goes from Evaluations to a temporary grader check without AWS
     });
     await check.getByText("How this was checked").click();
     await expect(check).toContainText("Final test answers were never scored");
-    await expect(button("Start training on AWS")).toHaveCount(0);
+    await expect(button("Start training")).toHaveCount(0);
     expect(writes).toEqual(["/v1/data/reviewed-uploads/practice"]);
     expect(
         await page.evaluate(

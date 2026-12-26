@@ -1680,6 +1680,29 @@
                 { ...thresholdRecipe },
             );
     });
+    let settingsOpen = $state(false);
+    let toolsOpen = $state(false);
+    // Kept across quotes, so changing a setting does not fold the cost detail.
+    let coverOpen = $state(false);
+    const fillGaps = $derived(
+        !evalOnly &&
+            !!dataset &&
+            gapSource === dataset.id &&
+            report?.training_gaps === true,
+    );
+    // Match the limit start() submits, including storage and a selected retry.
+    // Round up so the headline never understates it.
+    function maximum(q: NonNullable<typeof quote>) {
+        const plan =
+            retrySelected && retryOffer ? retryOffer.workflow : q.workflow;
+        const holds =
+            Number(q.compute_hold_usd) +
+            (method !== "reward" && q.request.serving_requests
+                ? Number(q.inference_hold_usd)
+                : 0);
+        const total = Math.max(holds, Number(plan?.limits_usd.combined ?? 0));
+        return "$" + (Math.ceil(total * 100 - 1e-6) / 100).toFixed(2);
+    }
 </script>
 
 <section
@@ -1753,7 +1776,9 @@
                           ? "Evaluation ready"
                           : local
                             ? "Review local CPU training"
-                            : "Review training on " + targetName
+                            : targetName === "AWS"
+                              ? "Review training"
+                              : "Review training on " + targetName
                     : "Check your evals"
               : parsed
                 ? "Check your examples"
@@ -2992,10 +3017,6 @@
                     onadopt={blocked && !evalOnly ? undefined : useVariants}
                 />
             {/key}
-            <BenchmarkReady
-                report={checkedReport}
-                disabled={busy || reviewingVariants || permission}
-            />
             {#if !checkedReport.environment_id && !reviewingVariants && !permission && studio.workspace?.workspace_role !== "viewer"}
                 <DatasetComparison
                     dataset={checkedReport.dataset_id}
@@ -3005,16 +3026,10 @@
                 />
             {/if}
         {/snippet}
-        {#if localLabels}
-            <details class="my-3 rounded-lg border bg-card px-4 py-3">
-                <summary class="cursor-pointer text-sm font-medium">
-                    Compare with a CPU model or another endpoint
-                </summary>
-                {@render otherComparisons(report)}
-            </details>
-        {:else}
-            {@render otherComparisons(report)}
-        {/if}
+        <BenchmarkReady
+            {report}
+            disabled={busy || reviewingVariants || permission}
+        />
         {#if dataset.training_review}
             <p class="mt-1 text-xs text-muted-foreground">
                 Version {dataset.training_review.version} · {dataset
@@ -3036,24 +3051,8 @@
                 Original {dataset.training_variants.source_dataset.slice(0, 8)}.
                 Development and test sets are unchanged.
             </p>
-        {:else if !paired}
-            <TrainingVariants
-                source={dataset}
-                autoPreview={!evalOnly &&
-                    gapSource === dataset.id &&
-                    report?.training_gaps === true}
-                reviewer={approver.trim()}
-                disabled={(blocked && !evalOnly) ||
-                    busy ||
-                    permission ||
-                    !!studio.managed.pending}
-                {allowDrafts}
-                bind:reviewing={reviewingVariants}
-                useDataset={useVariants}
-            />
         {/if}
         {#if !reviewingVariants && !evalOnly}
-            <p class="mt-4 text-sm text-muted-foreground">{reason}</p>
             {#if paired}
                 <label class="mt-2 block max-w-md text-sm">
                     Training method
@@ -3102,121 +3101,6 @@
                     A human reviewed each preference under the recorded approval.
                 </label>
             {/if}
-            {#if canUseQuick}
-                <label class="mt-4 flex items-start gap-2 text-sm">
-                    <input
-                        type="checkbox"
-                        class="mt-1 accent-primary"
-                        aria-label="Short answers"
-                        checked={compact}
-                        disabled={busy}
-                        onchange={(event) => {
-                            quick = event.currentTarget.checked;
-                            editLoRA({});
-                            void prepare();
-                        }}
-                    />
-                    <span>
-                        <strong>Short answers · Qwen3 0.6B</strong>
-                        <span class="block text-muted-foreground">
-                            For labels and short replies. Up to 512 tokens per
-                            training example, 32 per reply. Every test must
-                            pass.
-                        </span>
-                    </span>
-                </label>
-            {/if}
-            <label class="mt-4 block max-w-md text-sm">
-                Base model<select
-                    class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
-                    value={model}
-                    disabled={busy || compact}
-                    onchange={(e) => {
-                        selected = e.currentTarget.value;
-                        editLoRA({});
-                    }}
-                >
-                    {#each models as m (m)}<option value={m}>
-                            {m}
-                        </option>{/each}
-                </select>
-            </label>
-            {#if gpuChoices.length}
-                <label class="mt-4 block max-w-md text-sm">
-                    GPU<select
-                        class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
-                        value={gpu}
-                        disabled={busy}
-                        onchange={(e) => {
-                            gpu = e.currentTarget.value;
-                            quote = null;
-                            problem = "";
-                        }}
-                    >
-                        {#each gpuChoices as item (item.value)}
-                            <option value={item.value}>{item.label}</option>
-                        {/each}
-                    </select>
-                    {#if gpu}<span
-                            class="mt-1 block text-xs text-muted-foreground"
-                        >
-                            Only this instance will be used, even when capacity
-                            is limited.
-                        </span>{/if}
-                </label>
-            {/if}
-            {#if adjustable}
-                <LoRAControls
-                    edits={loraEdits}
-                    defaultSteps={method === "sft" &&
-                    catalog?.session_defaults?.sft_model === model
-                        ? catalog.session_defaults.sft_steps
-                        : 64}
-                    disabled={busy}
-                    issue={settingsIssue}
-                    change={editLoRA}
-                />
-            {/if}
-            {#if method !== "reward" && catalog?.save_after_evaluation}
-                <AfterEvaluation
-                    {requests}
-                    disabled={busy}
-                    change={(n) => {
-                        requests = n;
-                        stageSeconds = 0;
-                        quote = null;
-                        void prepare();
-                    }}
-                />
-                {#if showStageLimits}
-                    <label class="mt-3 block max-w-md text-sm">
-                        Time limit per stage
-                        <select
-                            class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
-                            value={String(stageLimit)}
-                            disabled={busy}
-                            onchange={(event) => {
-                                stageSeconds = Number(
-                                    event.currentTarget.value,
-                                );
-                                quote = null;
-                                void prepare();
-                            }}
-                        >
-                            <option value="0">Workspace default</option>
-                            {#each shorterLimits as seconds (seconds)}
-                                <option value={String(seconds)}>
-                                    {stageDuration(seconds)} each
-                                </option>
-                            {/each}
-                        </select>
-                    </label>
-                    <p class="mt-1 max-w-md text-xs text-muted-foreground">
-                        Shorter limits reduce the hold. Training or evaluation
-                        can time out before it finishes. Cleanup stays covered.
-                    </p>
-                {/if}
-            {/if}
             {#if !quote && !invalidDestination && (account || needsBudget)}
                 {#if account}<p class="mt-3 text-sm">
                         {displayAccount(account)} · {catalog?.project}
@@ -3226,126 +3110,173 @@
                 {/if}
             {/if}
             {#if quote}
-                <div
-                    class="mt-4 grid gap-3 rounded-lg border bg-muted/30 p-4 text-sm sm:grid-cols-2"
-                >
-                    <div>
-                        <strong>
-                            {methodLabel[method]} · {quote.request.recipe
-                                .max_steps} steps
-                        </strong>
-                        {#if method === "reward"}
-                            <p>
-                                Scores answer pairs. Review the separate GRPO
-                                run after the reward model is ready.
-                            </p>
-                        {:else if quote.raw_order_review?.min_score === null}
-                            <p role="alert" class="mt-2 text-destructive">
-                                Training is blocked. Ask the workspace operator
-                                to set a minimum score for raw orders. No GPU
-                                reserved.
-                            </p>
-                        {:else if quote.raw_order_review}
-                            <p class="mt-2">
-                                Raw orders require {Number(
-                                    (
-                                        quote.raw_order_review.min_score * 100
-                                    ).toFixed(2),
-                                )}% overall and on orders, no unsafe shipments
-                                and only ship or hold answers.
-                            </p>
-                            {#if method === "sft" && catalog?.short_answers}
-                                {#if quote.request.recipe.order_balance === "v1"}
-                                    <p class="mt-2">
-                                        Training and inference include stock
-                                        minus reserved units and the order
-                                        quantity.
-                                    </p>
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        disabled={busy}
-                                        onclick={() => reviewTraining(false)}
-                                    >
-                                        Use original inputs
-                                    </Button>
-                                {:else}
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        disabled={busy}
-                                        onclick={() => reviewTraining(true)}
-                                    >
-                                        Include stock balance
-                                    </Button>
-                                {/if}
-                            {/if}
-                            {#if quote.request.serving_requests === 0}
-                                <p>After evaluation the GPU shuts down.</p>
-                            {/if}
-                        {:else if quote.request.serving_requests === 0}
-                            <p>
-                                Run {wording
-                                    ? "all " +
-                                      quote.request.evaluation.max_samples
-                                    : "the"} held-out tests and shut down the GPU.
-                                Start inference later from Models if the model passes.
-                            </p>
-                        {:else}
-                            {@const tested = Math.min(
-                                dataset.counts?.test ?? 0,
-                                quote.request.evaluation.max_samples,
-                            )}
-                            <p>
-                                {dataset.metric === "json_match"
-                                    ? "JSON comparison"
-                                    : "Exact match"} on up to {tested} held-out {tested ===
-                                1
-                                    ? "example"
-                                    : "examples"}. Inference requires at least
-                                {Math.round(
-                                    quote.request.evaluation.min_score * 100,
-                                )}% with no test errors.
-                            </p>
-                        {/if}
-                        {#if (quote.request.recipe.method === "sft" || quote.request.recipe.method === "dpo") && dataset.metric === "exact_match" && !quote.raw_order_review}
-                            <p class="mt-2">
-                                Exact match can fail a good paraphrase. Choose
-                                Compare replies blind to judge the wording on
-                                development questions.
-                            </p>
-                        {/if}
-                    </div>
-                    <div>
-                        <strong>
-                            {local
-                                ? "Test budget · no external charges"
-                                : "Budget hold"}
-                        </strong>
-                        <p>
-                            {managedMoney(quote.compute_hold_usd)} compute
-                            {#if method !== "reward" && quote.request.serving_requests}
-                                {@const count = quote.request.serving_requests}
-                                {` + ${managedMoney(quote.inference_hold_usd)} for ${count} ${count === 1 ? "request" : "requests"}.`}
-                            {/if}
-                        </p>
-                        {#if method !== "reward" && !quote.request.serving_requests}
-                            <p>
-                                No inference hold. Startup, evaluation and
-                                cleanup are included.
-                            </p>
-                        {:else if method !== "reward"}
-                            <p>
-                                Stops after {quote.request.serving_seconds / 60} minutes{quote.idle_seconds
-                                    ? " or " +
-                                      quote.idle_seconds / 60 +
-                                      " minutes idle"
-                                    : ""}.
-                            </p>
-                        {/if}
-                    </div>
+                <div class="mt-6">
+                    <p
+                        class="text-4xl font-semibold tracking-tight tabular-nums"
+                    >
+                        {maximum(quote)}
+                    </p>
+                    <p class="mt-1 text-sm text-muted-foreground">
+                        {local ? "Test budget" : "Maximum"} · {model}{method !==
+                            "reward" && quote.request.serving_requests
+                            ? " · Inference starts if it passes"
+                            : ""}
+                    </p>
                 </div>
-                {#if quote.customer_compute && !quote.workflow}
+                {#if method !== "reward" && quote.raw_order_review?.min_score === null}
+                    <p role="alert" class="mt-2 text-destructive">
+                        Training is blocked. Ask the workspace operator to set a
+                        minimum score for raw orders. No GPU reserved.
+                    </p>
+                {:else if method !== "reward" && quote.raw_order_review && quote.raw_order_review.min_score !== null}
+                    <p class="mt-2">
+                        Raw orders require {Number(
+                            (quote.raw_order_review.min_score * 100).toFixed(2),
+                        )}% overall and on orders, no unsafe shipments and only
+                        ship or hold answers.
+                    </p>
+                    {#if method === "sft" && catalog?.short_answers}
+                        {#if quote.request.recipe.order_balance === "v1"}
+                            <p class="mt-2">
+                                Training and inference include stock minus
+                                reserved units and the order quantity.
+                            </p>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onclick={() => reviewTraining(false)}
+                            >
+                                Use original inputs
+                            </Button>
+                        {:else}
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onclick={() => reviewTraining(true)}
+                            >
+                                Include stock balance
+                            </Button>
+                        {/if}
+                    {/if}
+                    {#if quote.request.serving_requests === 0}
+                        <p>After evaluation the GPU shuts down.</p>
+                    {/if}
+                {/if}
+                <details
+                    class="mt-4 text-sm"
+                    open={coverOpen || !!quote.saved_model}
+                    ontoggle={(e) => (coverOpen = e.currentTarget.open)}
+                >
+                    <summary class="cursor-pointer text-muted-foreground">
+                        What this covers
+                    </summary>
+                    <div
+                        class="mt-3 grid gap-3 rounded-lg border bg-muted/30 p-4 sm:grid-cols-2"
+                    >
+                        <div>
+                            <strong>
+                                {methodLabel[method]} · {quote.request.recipe
+                                    .max_steps} steps
+                            </strong>
+                            {#if method === "reward"}
+                                <p>
+                                    Scores answer pairs. Review the separate
+                                    GRPO run after the reward model is ready.
+                                </p>
+                            {:else if quote.raw_order_review}
+                                <p>
+                                    Every order in the held-out tests is
+                                    checked.
+                                </p>
+                            {:else if quote.request.serving_requests === 0}
+                                <p>
+                                    Run {wording
+                                        ? "all " +
+                                          quote.request.evaluation.max_samples
+                                        : "the"} held-out tests and shut down the
+                                    GPU. Start inference later from Models if the
+                                    model passes.
+                                </p>
+                            {:else}
+                                {@const tested = Math.min(
+                                    dataset.counts?.test ?? 0,
+                                    quote.request.evaluation.max_samples,
+                                )}
+                                <p>
+                                    {dataset.metric === "json_match"
+                                        ? "JSON comparison"
+                                        : "Exact match"} on up to {tested} held-out
+                                    {tested === 1 ? "example" : "examples"}.
+                                    Inference requires at least
+                                    {Math.round(
+                                        quote.request.evaluation.min_score *
+                                            100,
+                                    )}% with no test errors.
+                                </p>
+                            {/if}
+                            {#if (quote.request.recipe.method === "sft" || quote.request.recipe.method === "dpo") && dataset.metric === "exact_match" && !quote.raw_order_review}
+                                <p class="mt-2">
+                                    Exact match can fail a good paraphrase.
+                                    Choose Compare replies blind to judge the
+                                    wording on development questions.
+                                </p>
+                            {/if}
+                        </div>
+                        <div>
+                            <strong>
+                                {local
+                                    ? "Test budget · no external charges"
+                                    : "Budget hold"}
+                            </strong>
+                            <p>
+                                {managedMoney(quote.compute_hold_usd)} compute
+                                {#if method !== "reward" && quote.request.serving_requests}
+                                    {@const count =
+                                        quote.request.serving_requests}
+                                    {` + ${managedMoney(quote.inference_hold_usd)} for ${count} ${count === 1 ? "request" : "requests"}.`}
+                                {/if}
+                            </p>
+                            {#if method !== "reward" && !quote.request.serving_requests}
+                                <p>
+                                    No inference hold. Startup, evaluation and
+                                    cleanup are included.
+                                </p>
+                            {:else if method !== "reward"}
+                                <p>
+                                    Stops after {quote.request.serving_seconds /
+                                        60} minutes{quote.idle_seconds
+                                        ? " or " +
+                                          quote.idle_seconds / 60 +
+                                          " minutes idle"
+                                        : ""}.
+                                </p>
+                            {/if}
+                        </div>
+                    </div>
+                    {#if quote.workflow}
+                        <div class="mt-3">
+                            <RunPlan
+                                customer={quote.customer_compute}
+                                rates={quote.gpu_rates}
+                                pricing={quote.training_pricing}
+                                instance={quote.request.instance_type}
+                                plan={retrySelected && retryOffer
+                                    ? retryOffer.workflow
+                                    : quote.workflow}
+                                match={quote.saved_model}
+                                onleave={close}
+                                action={quote.next_action}
+                                onreview={(run) => {
+                                    close();
+                                    openManagedRun(studio, run);
+                                }}
+                            />
+                        </div>
+                    {/if}
+                </details>
+                {#if quote.customer_compute}
                     <p class="mt-3 text-sm">
                         {displayAccount(quote.customer_compute)} · Estimates exclude
                         credits.
@@ -3358,26 +3289,6 @@
                             checked={retrySelected}
                             disabled={busy}
                             onchange={(enabled) => (retrySelected = enabled)}
-                        />
-                    </div>
-                {/if}
-                {#if quote.workflow}
-                    <div class="mt-3">
-                        <RunPlan
-                            customer={quote.customer_compute}
-                            rates={quote.gpu_rates}
-                            pricing={quote.training_pricing}
-                            instance={quote.request.instance_type}
-                            plan={retrySelected && retryOffer
-                                ? retryOffer.workflow
-                                : quote.workflow}
-                            match={quote.saved_model}
-                            onleave={close}
-                            action={quote.next_action}
-                            onreview={(run) => {
-                                close();
-                                openManagedRun(studio, run);
-                            }}
                         />
                     </div>
                 {/if}
@@ -3458,7 +3369,9 @@
                             ? "Submitting…"
                             : local
                               ? "Start local CPU training"
-                              : "Start training on " + targetName}
+                              : targetName === "AWS"
+                                ? "Start training"
+                                : "Start training on " + targetName}
                     </Button>
                 {/if}
             {:else}
@@ -3477,6 +3390,182 @@
                 >
                     {busy ? "Checking budget…" : "Review run"}
                 </Button>
+            {/if}
+            <details
+                class="group mt-4 border-t pt-3"
+                open={settingsOpen || !!settingsIssue}
+                ontoggle={(e) => (settingsOpen = e.currentTarget.open)}
+            >
+                <summary class="cursor-pointer text-sm font-medium">
+                    Settings
+                </summary>
+                <p class="mt-3 text-sm text-muted-foreground">{reason}</p>
+                {#if canUseQuick}
+                    <label class="mt-4 flex items-start gap-2 text-sm">
+                        <input
+                            type="checkbox"
+                            class="mt-1 accent-primary"
+                            aria-label="Short answers"
+                            checked={compact}
+                            disabled={busy}
+                            onchange={(event) => {
+                                quick = event.currentTarget.checked;
+                                editLoRA({});
+                                void prepare();
+                            }}
+                        />
+                        <span>
+                            <strong>Short answers · Qwen3 0.6B</strong>
+                            <span class="block text-muted-foreground">
+                                For labels and short replies. Up to 512 tokens
+                                per training example, 32 per reply. Every test
+                                must pass.
+                            </span>
+                        </span>
+                    </label>
+                {/if}
+                <label class="mt-4 block max-w-md text-sm">
+                    Base model<select
+                        class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                        value={model}
+                        disabled={busy || compact}
+                        onchange={(e) => {
+                            selected = e.currentTarget.value;
+                            editLoRA({});
+                        }}
+                    >
+                        {#each models as m (m)}<option value={m}>
+                                {m}
+                            </option>{/each}
+                    </select>
+                </label>
+                {#if gpuChoices.length}
+                    <label class="mt-4 block max-w-md text-sm">
+                        GPU<select
+                            class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                            value={gpu}
+                            disabled={busy}
+                            onchange={(e) => {
+                                gpu = e.currentTarget.value;
+                                quote = null;
+                                problem = "";
+                            }}
+                        >
+                            {#each gpuChoices as item (item.value)}
+                                <option value={item.value}>{item.label}</option>
+                            {/each}
+                        </select>
+                        {#if gpu}<span
+                                class="mt-1 block text-xs text-muted-foreground"
+                            >
+                                Only this instance will be used, even when
+                                capacity is limited.
+                            </span>{/if}
+                    </label>
+                {/if}
+                {#if adjustable}
+                    <LoRAControls
+                        edits={loraEdits}
+                        defaultSteps={method === "sft" &&
+                        catalog?.session_defaults?.sft_model === model
+                            ? catalog.session_defaults.sft_steps
+                            : 64}
+                        disabled={busy}
+                        issue={settingsIssue}
+                        change={editLoRA}
+                    />
+                {/if}
+                {#if method !== "reward" && catalog?.save_after_evaluation}
+                    <AfterEvaluation
+                        {requests}
+                        disabled={busy}
+                        change={(n) => {
+                            requests = n;
+                            stageSeconds = 0;
+                            quote = null;
+                            void prepare();
+                        }}
+                    />
+                    {#if showStageLimits}
+                        <label class="mt-3 block max-w-md text-sm">
+                            Time limit per stage
+                            <select
+                                class="mt-1 block h-9 w-full rounded-md border bg-background px-2"
+                                value={String(stageLimit)}
+                                disabled={busy}
+                                onchange={(event) => {
+                                    stageSeconds = Number(
+                                        event.currentTarget.value,
+                                    );
+                                    quote = null;
+                                    void prepare();
+                                }}
+                            >
+                                <option value="0">Workspace default</option>
+                                {#each shorterLimits as seconds (seconds)}
+                                    <option value={String(seconds)}>
+                                        {stageDuration(seconds)} each
+                                    </option>
+                                {/each}
+                            </select>
+                        </label>
+                        <p class="mt-1 max-w-md text-xs text-muted-foreground">
+                            Shorter limits reduce the hold. Training or
+                            evaluation can time out before it finishes. Cleanup
+                            stays covered.
+                        </p>
+                    {/if}
+                {/if}
+            </details>
+        {/if}
+        {#if !localLabels || !paired}
+            <details
+                class="mt-3 border-t pt-3"
+                open={toolsOpen ||
+                    reviewingVariants ||
+                    evalOnly ||
+                    fillGaps ||
+                    (blocked && !quote)}
+                ontoggle={(e) => (toolsOpen = e.currentTarget.open)}
+            >
+                <summary class="cursor-pointer text-sm font-medium">
+                    More examples and comparisons
+                </summary>
+                {#if !dataset.training_review && !dataset.training_variants && !paired}
+                    <TrainingVariants
+                        source={dataset}
+                        autoPreview={fillGaps}
+                        reviewer={approver.trim()}
+                        disabled={(blocked && !evalOnly) ||
+                            busy ||
+                            permission ||
+                            !!studio.managed.pending}
+                        {allowDrafts}
+                        bind:reviewing={reviewingVariants}
+                        useDataset={useVariants}
+                    />
+                {/if}
+                {#if localLabels}
+                    <details class="my-3 rounded-lg border bg-card px-4 py-3">
+                        <summary class="cursor-pointer text-sm font-medium">
+                            Compare with a CPU model or another endpoint
+                        </summary>
+                        {@render otherComparisons(report)}
+                    </details>
+                {:else}
+                    {@render otherComparisons(report)}
+                {/if}
+            </details>
+        {:else}
+            {#if localLabels}
+                <details class="my-3 rounded-lg border bg-card px-4 py-3">
+                    <summary class="cursor-pointer text-sm font-medium">
+                        Compare with a CPU model or another endpoint
+                    </summary>
+                    {@render otherComparisons(report)}
+                </details>
+            {:else}
+                {@render otherComparisons(report)}
             {/if}
         {/if}
         {#if studio.managed.pending && !busy}<p class="mt-2 text-sm">
