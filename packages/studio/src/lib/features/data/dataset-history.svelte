@@ -339,6 +339,15 @@
                                         : measurementCost(
                                               costs.usd_per_correct,
                                           )}
+                                    {#if basis === "measured" && row.warmup_trials && row.passed}
+                                        <small
+                                            class="block text-xs text-muted-foreground"
+                                        >
+                                            With warm-up {measurementCost(
+                                                row.usd_per_correct,
+                                            )}
+                                        </small>
+                                    {/if}
                                 </Table.Cell>
                             </Table.Row>
                         {/each}

@@ -512,10 +512,17 @@ it("switches the price order without another request and keeps totals visible", 
     expect(first()).toContain("Large");
     const basis = page.getByRole("combobox", { name: "Request costs" });
     await basis.selectOptions("measured");
-    for (const text of ["Small", "$0.008", "Total $0.036", "$0.002"])
+    for (const text of [
+        "Small",
+        "$0.008",
+        "Total $0.036",
+        "$0.002",
+        "With warm-up $0.009",
+    ])
         expect(first()).toContain(text);
     await basis.selectOptions("all");
     expect(first()).toContain("Large");
+    expect(first()).not.toContain("With warm-up");
     expect(h.calls).toHaveLength(calls);
 });
 

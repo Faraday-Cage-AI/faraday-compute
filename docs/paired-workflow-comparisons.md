@@ -23,7 +23,8 @@ infrastructure. Prompt searches show the original prompt only. Opening the
 history makes no model calls.
 
 For runs with warm-ups, choose **Request costs → After warm-up** to rank
-models by the charges for scored requests alone. The total stays visible.
+models by the charges for scored requests alone. Both the original total
+and its cost per correct answer stay visible.
 **Include warm-ups** restores the original prices. Both views use the same
 passing trials and include retries in the phase that incurred them. Switching
 views leaves tokens, accuracy and latency unchanged. This measures request
