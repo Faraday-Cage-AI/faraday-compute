@@ -178,6 +178,11 @@ def test_old_dispatch_only_results_and_unknown_release_evidence():
     assert status["candidate_percent"] == 0 and not status["enabled"]
     assert status["metrics"]["shadow"]["service_p95_ms"] is None
     assert status["stage"] == "shadow" and "attempts" not in status
+    blocked = probe(dict(snapshot, monthly_blocker="project"), args)[0].structured_content
+    assert blocked["blockers"] == [
+        "Monthly project budget cannot cover one request. Review Budgets."
+    ]
+    assert probe(dict(snapshot, monthly_blocker="private-canary"), args)[0].is_error
     delayed = deepcopy(snapshot)
     delayed["observed"]["policy"]["max_service_p95_ms"] = 500
     delayed["health"]["blockers"] = ["Server timing including queue time is incomplete"]

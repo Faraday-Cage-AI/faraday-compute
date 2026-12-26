@@ -8,6 +8,7 @@ import {
 } from "#lib/forms/index.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import { openInferenceAlias } from "../open.ts";
+import { fundingBlock, requestLabel } from "../funding.ts";
 import { refreshInference, resetInferenceConversation } from "../state.ts";
 import type { InferenceAlias, InferenceEndpoint } from "../types.ts";
 import type { AliasDraft, AliasVersion } from "./types.ts";
@@ -105,7 +106,9 @@ export function aliasFields(
             value: preferred || current?.endpoint || endpoints[0]?.config.name,
             options: endpoints.map((e) => ({
                 value: e.config.name,
-                label: `${label(e.config.name)} · ${e.config.model_revision}`,
+                label:
+                    `${label(e.config.name)} · ${e.config.model_revision}` +
+                    (fundingBlock(e) ? " · " + requestLabel(e) : ""),
             })),
         },
         reasonField({
@@ -123,6 +126,8 @@ export function aliasChange(
 ): AliasDraft {
     const target = endpoints.find((e) => e.config.name === values.endpoint);
     if (!target) throw new Error("Choose a target endpoint.");
+    const blocker = fundingBlock(target);
+    if (blocker) throw new Error(blocker);
     const body = {
         endpoint: target.config.name,
         endpoint_digest: target.digest,

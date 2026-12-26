@@ -1,9 +1,11 @@
 <script lang="ts">
     import { onDestroy } from "svelte";
+    import { resolve } from "$app/paths";
     import { Button } from "#lib/components/ui/button/index.js";
     import { timestamp } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { modelLabels } from "../model-labels.ts";
+    import { fundingBlock } from "../funding.ts";
     import type { InferenceAlias, InferenceEndpoint } from "../types.ts";
     import { aliasTargets } from "./aliases.ts";
     import ReleaseEvidence from "./release-evidence.svelte";
@@ -66,12 +68,24 @@
     const receipt = $derived(submission?.receipt);
     const stage = $derived(record?.observed);
     const health = $derived(record?.health);
+    const fundingIssue = $derived.by(() => {
+        if (stage) {
+            const scope = record?.monthly_blocker;
+            if (!scope) return "";
+            if (scope === "unavailable") return "Can’t verify monthly usage.";
+            const label = scope === "project" ? "Project" : "Workspace";
+            return `${label} budget cannot cover a $${stage.candidate.reserve_usd} request hold.`;
+        }
+        const selected = choices.find((e) => e.config.name === candidate);
+        return selected ? fundingBlock(selected) : "";
+    });
     const measured = $derived(
         stage?.percent ? health?.metrics.candidate : health?.metrics.shadow,
     );
     const stale = $derived(record?.digest !== alias.digest);
     const valid = $derived(
-        Boolean(reason.trim()) &&
+        !fundingIssue &&
+            Boolean(reason.trim()) &&
             (stage ||
                 (choices.some((e) => e.config.name === candidate) &&
                     Number.isInteger(samples) &&
@@ -98,6 +112,7 @@
     );
     const shadowValid = $derived(
         stage &&
+            !fundingIssue &&
             !stage.percent &&
             !awaitingReceipt &&
             prompt.trim() &&
@@ -123,7 +138,8 @@
                     error: undefined,
                 };
         }
-        if (state.digest !== alias.digest) await refreshAlias();
+        // A monthly cap or an outstanding hold can change without a new route revision.
+        await refreshAlias();
         if (!active()) return;
         if (
             stage?.stage_id !== state.observed?.stage_id ||
@@ -367,6 +383,18 @@
                     {/if}
                 </div>
             {/if}
+            {#if fundingIssue}
+                <p role="status" class="text-sm">
+                    {fundingIssue}
+                    <a
+                        href={resolve("/(app)/budgets")}
+                        class="text-primary underline"
+                    >
+                        Review budgets
+                    </a>
+                    and refresh the release.
+                </p>
+            {/if}
             {#if review}
                 {@const plan = review.plan.desired}
                 <div class="flex flex-col gap-2 rounded-md border p-3">
@@ -431,7 +459,7 @@
                     the same approved data, limits and request hold.
                 </p>
             {:else}
-                {#if stage && stage.percent === 0 && !awaitingReceipt}
+                {#if stage && stage.percent === 0 && !awaitingReceipt && !fundingIssue}
                     <div class="flex min-w-0 flex-col gap-2 border-y py-3">
                         <strong>Check one approved example</strong>
                         <p class="text-xs text-muted-foreground">

@@ -9,6 +9,7 @@ from pydantic import ConfigDict, Field, model_serializer, model_validator
 
 from . import rollout_evidence, rollout_health
 from .inference_aliases import Reason
+from .inference_funding import FundingPreview, RouteFundingBlocked
 from .inference_models import ChatRequest, InferenceError
 from .learning_models import Contract, Digest, Name
 from .portable_runtime import content_digest
@@ -159,6 +160,11 @@ class Rollouts:
                 enabled=current["enabled"],
                 endpoint=current["endpoint"],
                 observed=stage,
+                monthly_blocker=FundingPreview(db).monthly_block(
+                    current["project"], stage["baseline"]["reserve_usd"]
+                )
+                if stage
+                else None,
                 health=rollout_health.report(db, stage) if stage else None,
                 attempts=[
                     _summary(row)
@@ -236,6 +242,10 @@ class Rollouts:
                 else dict(old, stage_id=body.id.hex, percent=next_percent)
             )
         target = stage or old
+        # Both lanes have the same immutable project and per-request hold.
+        # Read the live balance on preview and again under the final write lock.
+        # Rollback must remain independent of the candidate's own availability.
+        FundingPreview(db).require_monthly(current["project"], target["baseline"]["reserve_usd"])
         percent = stage["percent"] if stage else (0 if body.action == "rollback" else 100)
         desired = dict(
             action=body.action,
@@ -278,10 +288,10 @@ class Rollouts:
                 plan, _, _, configs = self._plan(db, name, body, actor)
                 if body.approval_sha256 != plan["approval_sha256"]:
                     raise Conflict("This release differs from the reviewed plan")
-            except (Conflict, InferenceError, KeyError, OSError, ValueError):
+            except (Conflict, InferenceError, KeyError, OSError, ValueError) as exc:
                 if not existing:
                     raise
-                return self._fail(db, identifier)
+                return self._fail(db, identifier, exc)
             if not existing:
                 db.execute(
                     "INSERT INTO rollout_attempts(id,name,actor,submitted_at,request_digest,"
@@ -320,14 +330,16 @@ class Rollouts:
                     (json.dumps(outcome), identifier),
                 )
                 return _summary(prior(db))
-        except (Conflict, InferenceError, KeyError, OSError, ValueError):
+        except (Conflict, InferenceError, KeyError, OSError, ValueError) as exc:
             with self.store.connection() as db:
                 db.execute("BEGIN IMMEDIATE")
-                return self._fail(db, identifier)
+                return self._fail(db, identifier, exc)
 
     @staticmethod
-    def _fail(db, identifier):
+    def _fail(db, identifier, error):
         reason = "Verification failed. Check access, deployment, health and capacity."
+        if isinstance(error, RouteFundingBlocked):
+            reason = str(error)
         db.execute(
             "UPDATE rollout_attempts SET status='failed',outcome=? "
             "WHERE id=? AND status='checking'",

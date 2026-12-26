@@ -50,6 +50,7 @@ export interface Attempt {
     outcome: { revision?: number; reason?: string } | null;
 }
 export interface Release {
+    monthly_blocker?: "workspace" | "project" | "unavailable" | null;
     shadow_check?: ShadowReceipt | null;
     recent_shadow_checks?: ShadowReceipt[];
     revision: number;

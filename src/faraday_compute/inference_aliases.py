@@ -9,7 +9,7 @@ from typing import Annotated
 
 from pydantic import Field, TypeAdapter
 
-from .inference_funding import FundingPreview
+from .inference_funding import FundingPreview, monthly_message
 from .inference_models import InferenceError
 from .learning_models import Contract, Name
 from .managed_models import Digest
@@ -122,6 +122,22 @@ class InferenceAliases:
                 self.inference.managed_guard(db, managed["run_id"])
         return profile
 
+    def _canary(self, db, record):
+        stage = record.get("rollout")
+        if stage and 0 < stage["percent"] < 100:
+            self._target(
+                db, {**stage["candidate"], "project": record["project"]}, require_available=True
+            )
+
+    def _switch_target(self, db, record, funding):
+        target = self._target(db, record, require_available=True)
+        config = target["budget"]["config"]
+        # A split may be resumed after a pause. Both lanes must still work,
+        # but only one receives each request, with the same project and hold.
+        self._canary(db, record)
+        funding.require_monthly(config["project"], config["reserve_per_request_usd"])
+        return target
+
     def _save(self, db, record):
         body = {k: v for k, v in record.items() if k != "digest"}
         record = {**body, "digest": content_digest(body)}
@@ -147,7 +163,8 @@ class InferenceAliases:
                 (request.name, request.name),
             ).fetchone():
                 raise Conflict("This model name already exists; open its current version")
-            profile = self._target(db, body, require_available=True)
+            funding = FundingPreview(db)
+            profile = self._switch_target(db, body, funding)
             record = self._save(
                 db,
                 {
@@ -162,7 +179,7 @@ class InferenceAliases:
                     "restored_revision": None,
                 },
             )
-            return self._describe(db, record)
+            return self._describe(db, record, funding)
 
     def change(self, name, request, actor="local-operator"):
         with self.store.connection() as db:
@@ -215,23 +232,26 @@ class InferenceAliases:
                 raise ValueError("Unknown model name change")
             # Pausing is always possible. Promotion/rollback never revive a paused
             # alias or expired managed worker, and never restore old budget balances.
+            funding = FundingPreview(db)
             if not isinstance(request, AliasState) or request.enabled:
-                self._target(db, record, require_available=True)
+                self._switch_target(db, record, funding)
             saved = self._save(db, record)
-            return self._describe(db, saved)
+            return self._describe(db, saved, funding)
 
     def _describe(self, db, record, funding=None):
+        funding = funding or FundingPreview(db)
         try:
             target = self._target(db, record, require_available=True)
-            target = (funding or FundingPreview(db)).describe(target)
+            target = funding.describe(target)
             blocker = None if record["enabled"] else "This model name is paused"
+            hold = target["budget"]["config"]["reserve_per_request_usd"]
+            if record["enabled"] and (block := funding.monthly_block(record["project"], hold)):
+                blocker = monthly_message(block)
         except (Conflict, InferenceError, KeyError, OSError, ValueError):
             target, blocker = None, "Target unavailable; check its current access, lease and budget"
-        if (stage := record.get("rollout")) and 0 < stage["percent"] < 100:
+        if not blocker:
             try:
-                self._target(
-                    db, {**stage["candidate"], "project": record["project"]}, require_available=True
-                )
+                self._canary(db, record)
             except (Conflict, InferenceError, KeyError, OSError, ValueError):
                 blocker = "Canary unavailable. Check its access, lease and budget or roll back."
         return {**record, "target": target, "blocker": blocker}

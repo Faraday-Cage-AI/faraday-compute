@@ -17,7 +17,7 @@ from test_workspace_mcp import operator, refused, stdio, tool
 
 from faraday_compute import workspace_budget
 from faraday_compute.inference import InferenceService
-from faraday_compute.inference_aliases import AliasCreate
+from faraday_compute.inference_aliases import AliasCreate, AliasPromote, AliasRollback, AliasState
 from faraday_compute.inference_models import InferenceError
 from faraday_compute.mcp.inference import endpoint_readiness
 from faraday_compute.model_inventory import ModelInventory
@@ -80,10 +80,48 @@ def test_one_monthly_snapshot_per_page_and_failure_never_advertises_funds(setup,
     assert len(seen) == 1 and len(endpoints) == 2
     aliases = service.aliases.list()["items"]
     assert len(seen) == 2 and len(aliases) == 2
+    assert all("Cannot verify monthly usage" in a["blocker"] for a in aliases)
+    with pytest.raises(Conflict, match="Cannot verify monthly usage"):
+        service.aliases.create(AliasCreate(name="other", **target(service, "one")))
     for e in [*endpoints, *(a["target"] for a in aliases), service.endpoint("one")]:
         assert e["funded_requests"] == 0 and e["funding_limit"] == "unavailable"
         assert "private error" not in str(e)
     assert not calls and not service.requests()
+
+
+def test_model_name_changes_need_one_funded_request_but_pause_always_works(setup):
+    service, calls, _ = setup
+    routes = service.aliases
+    one, two = target(service, "one"), target(service, "two")
+    original = routes.create(AliasCreate(name="orders", **one))
+    current = routes.change("orders", AliasPromote(expected_digest=original["digest"], **two))
+    cap = {"project": current["project"], "limit_usd": "0.099999"}
+    change(service.store, "1", projects=[cap])
+    blocked = routes.get("orders")
+    assert blocked["digest"] == current["digest"]
+    assert "Monthly project" in blocked["blocker"]
+    assert blocked["target"]["funded_requests"] == 0
+    with pytest.raises(Conflict, match="Monthly project"):
+        routes.create(AliasCreate(name="other", **one))
+    for request in (
+        AliasPromote(expected_digest=current["digest"], **one),
+        AliasRollback(expected_digest=current["digest"], to_revision=1, reason="Restore"),
+    ):
+        with pytest.raises(Conflict, match="Monthly project"):
+            routes.change("orders", request)
+    paused = routes.change(
+        "orders", AliasState(expected_digest=current["digest"], enabled=False, reason="Pause")
+    )
+    resume = AliasState(expected_digest=paused["digest"], enabled=True, reason="Resume")
+    with pytest.raises(Conflict, match="Monthly project"):
+        routes.change("orders", resume)
+    assert len(routes.history("orders")["items"]) == 3
+    assert len(routes.list()["items"]) == 1
+    change(service.store, "0.12", storage_reserve_usd=".02", expected_revision=1)
+    resumed = routes.change("orders", resume)
+    assert resumed["blocker"] is None and resumed["target"]["funded_requests"] == 1
+    assert not calls and not service.requests()
+    assert workspace_budget.read(service.store)["held_usd"] == "0.000000"
 
 
 def test_real_stdio_rechecks_after_budget_edit(settings, wire):

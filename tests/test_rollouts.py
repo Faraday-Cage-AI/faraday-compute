@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from test_inference_aliases import target
 from test_managed_sagemaker import aws_managed as _aws
 from test_managed_sagemaker import evaluating, exported
+from test_workspace_budget import change
 from test_workspace_mcp import managed_operator_settings
 
 from faraday_compute.api import create_app
@@ -148,6 +149,48 @@ def test_rollout(pair):
     assert final["endpoint"] == primary and final["observed"] is None
 
 
+def test_monthly_cap_blocks_shadow_before_verification_and_without_a_hold(pair, monkeypatch):
+    from faraday_compute import rollout_evidence
+
+    api, runs, primary, new, calls = pair
+    proposal = propose(api, new)
+    approved = reviewed(api, proposal)
+    change(runs.store, "0")
+    monkeypatch.setattr(rollout_evidence, "verify", lambda _: pytest.fail("unexpected AWS check"))
+    for action, data in (("preview", proposal), ("apply", approved)):
+        res = api.post(f"{ROOT}/{action}", json=data)
+        assert res.status_code == 409 and "Monthly workspace" in res.text
+    state = api.get(ROOT).json()
+    assert state["endpoint"] == primary and state["observed"] is None and not state["attempts"]
+    assert not calls and not runs.inference.requests()
+
+
+def test_monthly_cut_during_verification_preserves_the_route_and_retry_receipt(pair, monkeypatch):
+    from faraday_compute import rollout_evidence
+
+    api, runs, primary, new, calls = pair
+    shadow = transition(api, new, "shadow")
+    assert replay(api, shadow).json()["passed"]
+    approved = reviewed(api, propose(api, new, "advance"))
+    before = runs.inference.requests()
+    with monkeypatch.context() as mp:
+        mp.setattr(rollout_evidence, "verify", lambda _: change(runs.store, "0"))
+        failed = api.post(ROOT + "/apply", json=approved).json()
+    assert failed["status"] == "failed" and "Monthly workspace" in failed["outcome"]["reason"]
+    blocked = api.get(ROOT).json()
+    assert blocked["monthly_blocker"] == "workspace" and not blocked["health"]["blockers"]
+    assert blocked["digest"] == shadow["digest"] and blocked["endpoint"] == primary
+    assert blocked["observed"]["percent"] == 0
+    for action in ("advance", "rollback"):
+        res = api.post(ROOT + "/preview", json=propose(api, new, action))
+        assert res.status_code == 409 and "Monthly workspace" in res.text
+    change(runs.store, "100", expected_revision=1)
+    assert api.post(ROOT + "/apply", json=approved).json() == failed
+    assert api.get(ROOT).json()["monthly_blocker"] is None
+    assert transition(api, new)["observed"]["percent"] == 10
+    assert runs.inference.requests() == before and len(calls) == 1
+
+
 def send(api, route, lane, **headers):
     from faraday_compute.release_routing import select_lane
 
@@ -285,6 +328,10 @@ def test_racing_pause_and_broken_candidate_allow_rollback(pair, monkeypatch):
         assert result.json()["status"] == "failed", result.text
     assert api.get(ROOT).json()["observed"]["percent"] == 10
     runs.inference.set_enabled(new, False)
+    paused = api.get(ROOT).json()
+    resume = dict(expected_digest=paused["digest"], enabled=True, reason="Check both targets")
+    assert api.post(ALIAS + "/state", json=resume).status_code == 409
+    assert api.get(ROOT).json()["digest"] == paused["digest"]
     final = transition(api, new, "rollback")
     assert final["observed"] is None and final["endpoint"] == primary and not final["enabled"]
     assert send(api, final, None)[1].status_code == 403
