@@ -2175,6 +2175,18 @@
      "settings": {
       "$ref": "#/components/schemas/ManagedEvaluation"
      },
+     "settings_sha256": {
+      "anyOf": [
+       {
+        "pattern": "^[a-f0-9]{64}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Settings Sha256"
+     },
      "shorter": {
       "anyOf": [
        {
@@ -6773,6 +6785,19 @@
      },
      "matched_test": {
       "$ref": "#/components/schemas/MatchPlan"
+     },
+     "max_input_tokens": {
+      "anyOf": [
+       {
+        "maximum": 32768.0,
+        "minimum": 16.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Input Tokens"
      }
     },
     "required": [
@@ -10913,6 +10938,21 @@
        }
       ],
       "title": "Evaluation Run Id"
+     },
+     "refresh_reason": {
+      "anyOf": [
+       {
+        "enum": [
+         "execution_changed",
+         "grader_changed"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Refresh Reason"
      },
      "run_id": {
       "pattern": "^[0-9a-f]{32}$",
@@ -26914,6 +26954,16 @@
        "title": "Candidate",
        "type": "array"
       }
+     },
+     {
+      "in": "query",
+      "name": "include_execution",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "Include Execution",
+       "type": "boolean"
+      }
      }
     ],
     "responses": {
@@ -30993,6 +31043,16 @@
        "format": "uuid",
        "title": "Candidate",
        "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "include_execution",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "Include Execution",
+       "type": "boolean"
       }
      }
     ],

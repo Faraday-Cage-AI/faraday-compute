@@ -311,6 +311,7 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         request: Request,
         response: Response,
         candidate: Annotated[list[UUID], Query(min_length=1, max_length=MAX_CANDIDATES)],
+        include_execution: bool = False,
     ):
         """Price the missing full-test checks without reserving funds or authorizing starts."""
         response.headers["Cache-Control"] = "no-store"
@@ -319,6 +320,9 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
         result = call(plan_checks, saved, [identifier.hex, *(key.hex for key in candidate)])
         if result["profile_sha256"] != pin:
             raise HTTPException(409, "Refresh the compute settings and try again.")
+        if not include_execution:
+            # Previously released MCP clients reject unknown fields.
+            result.pop("settings_sha256")
         return result
 
     @router.get("/{identifier}/recheck")

@@ -69,6 +69,7 @@
         busy = true;
         const query = new SvelteURLSearchParams();
         for (const m of models.slice(1)) query.append("candidate", m.id);
+        query.set("include_execution", "true");
         try {
             const data = await studio.api<CheckpointPlan>(
                 "/v1/managed-runs/" + models[0].id + "/recheck-plan?" + query,
@@ -173,10 +174,7 @@
                     Includes cleanup. Nothing reserved. Review each start separately.
                 </p>
             {:else}
-                <p>
-                    Every checkpoint has a verified grade. Check the worker and
-                    batch settings before comparing scores.
-                </p>
+                <p>All scores use the same grader and inference settings.</p>
             {/if}
             <ul class="grid min-w-0 divide-y">
                 {#each plan.checks as check, i (check.run_id)}
@@ -188,7 +186,17 @@
                     <li
                         class="flex min-w-0 flex-wrap items-center justify-between gap-2 py-2"
                     >
-                        <span class="min-w-0 break-words">{name}</span>
+                        <div class="min-w-0 break-words">
+                            {name}
+                            {#if limit && sides[i].receipt_verified}
+                                <p class="text-muted-foreground">
+                                    {sides[i].grader_sha256 !==
+                                    plan.grader_sha256
+                                        ? "Grader changed"
+                                        : "Inference settings changed"}
+                                </p>
+                            {/if}
+                        </div>
                         {#if limit}
                             <div class="flex flex-wrap items-center gap-2">
                                 <span

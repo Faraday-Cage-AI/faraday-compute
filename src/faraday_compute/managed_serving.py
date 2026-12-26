@@ -445,14 +445,14 @@ class SavedServing:
         funded = None
         spec = None
         if match_with is not None:
-            from .checkpoint_comparison import matched_side
+            from .checkpoint_comparison import matched_review
 
             if target != "checkpoint" or requests:
                 raise Conflict("A matched test is only available for a private checkpoint check")
             spec, previous, peer = matched_exports(runs, db, parent, match_with)
-            side, _ = matched_side(runs, db, parent, peer, spec)
-            other, _ = matched_side(runs, db, peer, parent, spec)
-            if side.state == "active":
+            progress = matched_review(runs, db, parent, peer, spec)
+            side, other = progress.baseline, progress.candidate
+            if "active" in (side.state, other.state):
                 raise Conflict("Wait for the private evaluation to finish")
             if side.state == "graded":
                 raise Conflict("This checkpoint has already been graded for this pair")
@@ -599,6 +599,8 @@ class SavedServing:
             )
         if spec:
             review["matched_test"] = spec.model_dump(mode="json")
+            if progress.max_input_tokens is not None:
+                review["max_input_tokens"] = progress.max_input_tokens
             review["previous_attempt"] = side.evaluation_run_id
             count = 2 if other.state in ("ready", "retry") else 1
             review["remaining_checks"] = count
@@ -978,7 +980,7 @@ class SavedServing:
             link["source_profile_sha256"] = quote["source_profile_sha256"]
         if match_with:
             spec = matched_evaluation.MatchPlan.model_validate(quote["matched_test"])
-            link.update(spec.binding(match_with))
+            link.update(spec.binding(match_with, quote.get("max_input_tokens")))
         if quote.get("idle_seconds"):
             link["idle_seconds"] = quote["idle_seconds"]
         if archive is None:
@@ -1017,7 +1019,7 @@ class SavedServing:
                     saved_evaluation.verify_child(runs.journal, db, parent, run)
                 if "match_with" in link:
                     spec, _, peer = matched_exports(runs, db, parent, link["match_with"])
-                    matched_evaluation.verify(run, parent, peer["id"], spec)
+                    matched_evaluation.verify(run, parent, peer, spec)
                     expected = spec.test_sha256
                 else:
                     previous, _ = approved_export(runs, parent, db)

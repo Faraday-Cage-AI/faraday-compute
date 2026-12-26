@@ -23,8 +23,16 @@ class MatchPlan(Contract):
             raise ValueError("Choose checkpoints with different weights")
         return self
 
-    def binding(self, peer):
-        return {"match_with": peer, "match_sha256": sha(encode(self.model_dump(mode="json")))}
+    def binding(self, peer, input_tokens=None):
+        # Legacy attempts only bound the output limits. Keep their receipts readable.
+        limits = {} if input_tokens is None else {"matched_input_tokens": input_tokens}
+        digest = sha(encode({**self.model_dump(mode="json"), **limits}))
+        return {"match_with": peer, "match_sha256": digest, **limits}
+
+
+def shared_input_tokens(a, b):
+    lengths = {p["request"]["recipe"]["max_length"] for p in (a, b)}
+    return min(lengths) if len(lengths) > 1 else None
 
 
 def held_out_digest(run):
@@ -101,13 +109,14 @@ def latest(runs, db, run, peer, spec):
         from .saved_evaluation import verify_child
 
         verify_child(runs.journal, db, run, child)
-    verify(child, run, peer["id"], spec)
+    verify(child, run, peer, spec)
     runs.artifact_access(child, db=db)
     return child
 
 
-def verify(child, parent, peer_id, spec):
+def verify(child, parent, peer, spec):
     link, request = child["serving_from"], child["request"]
+    limit = shared_input_tokens(parent, peer) if "matched_input_tokens" in link else None
     if (
         link.get("run_id") != parent["id"]
         or link.get("evaluation_only") != "checkpoint"
@@ -120,7 +129,8 @@ def verify(child, parent, peer_id, spec):
         or "capacity_retry" in link
         or "checkpoint_share" in link
         or link["parent_digest"] != parent["digest"]
-        or any(link.get(k) != v for k, v in spec.binding(peer_id).items())
+        or ("matched_input_tokens" in link and limit is None)
+        or any(link.get(k) != v for k, v in spec.binding(peer["id"], limit).items())
         or child["source"] != parent["source"]
         or child["model"] != parent["model"]
         or request["recipe"] != parent["request"]["recipe"]

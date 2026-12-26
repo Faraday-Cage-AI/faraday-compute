@@ -44,8 +44,9 @@ cleanup, `/retention/check` runs one batch, and a goroutine per workspace
 sweeps every 60 seconds (0.25 seconds while a backlog remains), like the Python
 worker. Request bodies are checked field by field and fail with the same 422
 responses as Python, which need `schema_fields.go` to name the fields FastAPI
-would report. Regenerate it from `docs/operator-inventory/openapi.json` when the
-Python schema gains a property name.
+would report. Run `uv run python scripts/operator_inventory.py --write` from
+the repository root against a migrated scratch database to regenerate the
+[inventory](../docs/operator-inventory.md) and Go fields together.
 
 The impact route reads the audit trail, exports, drafts, plans and download
 authorizations. Environment packages and managed runs live in artifact storage

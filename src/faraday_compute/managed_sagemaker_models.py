@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, model_serializer, model_validator
 
-from .inference_capacity import MAX_BATCH_SIZE, batch_width
+from .inference_capacity import MAX_BATCH_SIZE, batch_width, input_limit
 from .models import Image, StrictModel
 from .serving_devices import SHARDED_HOSTS
 
@@ -147,7 +147,7 @@ class SageMakerCompute(StrictModel):
         request = run["request"]
         return batch_width(
             desired,
-            request["recipe"]["max_length"],
+            input_limit(run),
             request["evaluation"]["max_tokens"],
             page_admission=page_admission,
         )

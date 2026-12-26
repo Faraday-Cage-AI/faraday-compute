@@ -593,9 +593,14 @@ def model_inventory_router(runs):
         )
 
     @router.get("/{identifier}/compare/{candidate}/matched", response_model=MatchedReview)
-    def matched(identifier: UUID, candidate: UUID):
+    def matched(identifier: UUID, candidate: UUID, include_execution: bool = False):
         """Inspect common test settings and any matched receipts. Starts no work."""
-        return read(compare_matched, runs, identifier.hex, candidate.hex)
+        review = read(compare_matched, runs, identifier.hex, candidate.hex)
+        if not include_execution:
+            review.max_input_tokens = None
+            for side in (review.baseline, review.candidate):
+                side.refresh_reason = None
+        return review
 
     @router.get(
         "/{identifier}/compare/{candidate}",

@@ -12,6 +12,7 @@ import urllib.request
 
 from .compute_policy import CLOUD_REQUIRED
 from .evaluator import NoRedirect, evaluate
+from .inference_capacity import input_limit
 from .inference_models import InferenceEndpoint
 from .managed_backend import KubernetesBackend, LocalQualification
 from .managed_files import ModelFilesUnavailable, read_file, write_once
@@ -39,6 +40,19 @@ CANDIDATE_FAILURES = {
     "health_check_failed": "Startup health check failed. Check the worker logs.",
     "startup_failed": "AWS could not start the endpoint. Check the deployment logs.",
 }
+
+
+def candidate_limits(run, expires_at):
+    """Share the exact generation limits between comparison review and dispatch."""
+    request = run["request"]
+    return ServingLimits(
+        model=f"managed-{run['id']}",
+        expires_at=expires_at,
+        max_requests=request["serving_requests"] + request["evaluation"]["max_samples"],
+        max_input_tokens=input_limit(run),
+        max_output_tokens=request["evaluation"]["max_tokens"],
+        generation_timeout_seconds=request["evaluation"]["request_timeout_seconds"],
+    )
 
 
 class _StopRequested(Conflict):
@@ -683,15 +697,7 @@ class ManagedController:
     def prepare_candidate(self, run):
         if not getattr(self.backend, "uses_iam", False):
             self.token(run["id"], create=True)
-        request = run["request"]
-        limits = ServingLimits(
-            model=f"managed-{run['id']}",
-            expires_at=run["result"]["lease_expires_at"],
-            max_requests=request["serving_requests"] + request["evaluation"]["max_samples"],
-            max_input_tokens=request["recipe"]["max_length"],
-            max_output_tokens=request["evaluation"]["max_tokens"],
-            generation_timeout_seconds=request["evaluation"]["request_timeout_seconds"],
-        )
+        limits = candidate_limits(run, run["result"]["lease_expires_at"])
         folder = self.runs.files.folder(run["id"])
         # Only the reviewed SageMaker deployment may opt in to batching.
         write_once(

@@ -20,6 +20,7 @@ export interface CheckpointPlan {
     dataset_id: string;
     test_sha256: string;
     grader_sha256: string;
+    settings_sha256: string;
     held_out_cases: number;
     settings: EvaluationSettings;
     checks: PlannedCheck[];
@@ -59,6 +60,7 @@ export function matchesPlan(
         plan.profile_sha256 === profile &&
         plan.dataset_id === dataset &&
         /^[a-f0-9]{64}$/.test(plan.grader_sha256) &&
+        /^[a-f0-9]{64}$/.test(plan.settings_sha256) &&
         Array.isArray(plan.checks) &&
         plan.checks.length === sides.length &&
         sides.every((side, i) => {
@@ -74,7 +76,8 @@ export function matchesPlan(
                 return false;
             if (
                 side.receipt_verified &&
-                side.grader_sha256 === plan.grader_sha256
+                side.grader_sha256 === plan.grader_sha256 &&
+                side.settings_sha256 === plan.settings_sha256
             )
                 return (
                     check.state === "graded" &&

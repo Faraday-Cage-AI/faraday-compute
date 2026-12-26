@@ -4,6 +4,26 @@ MAX_BATCH_SIZE = 32
 MAX_PADDED_TOKENS = 8192
 
 
+def input_limit(run):
+    """Only a private matched evaluation may narrow the saved input limit."""
+    request = run["request"]
+    original = request["recipe"]["max_length"]
+    link = run.get("serving_from") or {}
+    if "matched_input_tokens" not in link:
+        return original
+    cap = link["matched_input_tokens"]
+    if (
+        type(cap) is not int
+        or not 16 <= cap <= original
+        or cap < request["evaluation"]["max_tokens"]
+        or link.get("evaluation_only") != "checkpoint"
+        or not link.get("match_with")
+        or request["serving_requests"] != 0
+    ):
+        raise ValueError("Invalid matched evaluation input limit")
+    return cap
+
+
 def batch_width(
     requested: int, prompt_tokens: int, output_tokens: int, *, page_admission: bool = False
 ) -> int:

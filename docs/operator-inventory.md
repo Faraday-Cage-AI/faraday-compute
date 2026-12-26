@@ -9,7 +9,7 @@ Files:
 
 - [`operator-inventory/openapi.json`](operator-inventory/openapi.json): OpenAPI export of the default home operator.
 - [`operator-inventory/routes.json`](operator-inventory/routes.json): one row per route with handler, access, scope, side effects, callers, decision, reason and confidence. The tables below are rendered from it.
-- [`scripts/operator_inventory.py`](../scripts/operator_inventory.py): `--check` fails when the app and `routes.json` disagree, `--write` refreshes `openapi.json`. It needs a migrated scratch Postgres and `FARADAY_API_TOKEN`.
+- [`scripts/operator_inventory.py`](../scripts/operator_inventory.py) checks routes and validation field names with `--check`. Use `--write` to refresh `openapi.json` and the Go operator's validation fields. It needs a migrated scratch Postgres and `FARADAY_API_TOKEN`.
 
 ## Summary
 
