@@ -13817,6 +13817,18 @@
       "title": "Kind",
       "type": "string"
      },
+     "operator": {
+      "anyOf": [
+       {
+        "const": "go",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Operator"
+     },
      "profile": {
       "pattern": "^[a-z][a-z0-9-]{0,62}$",
       "title": "Profile",
@@ -14734,6 +14746,18 @@
       ],
       "title": "Kind",
       "type": "string"
+     },
+     "operator": {
+      "anyOf": [
+       {
+        "const": "go",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Operator"
      },
      "profile": {
       "pattern": "^[a-z][a-z0-9-]{0,62}$",

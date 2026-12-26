@@ -36,6 +36,7 @@ function heldStages(row: Hold, run: ManagedRun | undefined) {
 }
 
 function receiptFor(row: Hold, runs: ManagedRun[]) {
+    if (row.operator === "go") return undefined;
     const matches = runs.filter((run) => run.id === row.run_id);
     return matches.length === 1 ? matches[0] : undefined;
 }
@@ -56,6 +57,7 @@ export function heldReceipts(items: Hold[], runs: ManagedRun[]) {
                 : "Serving";
         return {
             run: run ?? { id: row.run_id },
+            operator: row.operator,
             name,
             time,
             stage,

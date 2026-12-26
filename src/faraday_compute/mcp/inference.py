@@ -231,7 +231,9 @@ class ComputeHolds(compute_holds.Query):
 async def list_compute_holds(op, args):
     """Inspect open compute reservations by project, profile and status as an admin.
     Each row is one stage, so a run may appear twice. Totals cover every status in scope.
-    Continue with next_after as after. Inspect a run_id with training_status.
+    Continue with next_after as after. Inspect a run_id with training_status
+    unless operator=go. Review those training orders on the originating operator.
+    They count against available funds and never qualify for AWS settlement here.
     Set aws_billing=true with one profile for AWS receipt eligibility, or with
     group_by_profile=true to include earlier profiles. Use one billing_groups entry
     at a time. Each billing_holds list covers only eligible stages on this page.

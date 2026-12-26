@@ -149,21 +149,31 @@
                 class="flex flex-wrap items-center justify-between gap-2 py-2 [overflow-wrap:anywhere] tabular-nums"
             >
                 <div class="min-w-0 flex-1 basis-44">
-                    <button
-                        class="text-left font-medium text-primary underline underline-offset-2"
-                        aria-label={row.title + " · " + row.action}
-                        {disabled}
-                        onclick={() =>
-                            "run_id" in item
-                                ? openManagedRun(
-                                      studio,
-                                      { id: item.run_id },
-                                      "charges",
-                                  )
-                                : openInferenceRequest(studio, item.request_id)}
-                    >
-                        {row.title}
-                    </button>
+                    {#if "run_id" in item && item.operator === "go"}
+                        <p class="font-medium">{row.title}</p>
+                        <p class="text-xs text-muted-foreground">
+                            Review in the Go operator
+                        </p>
+                    {:else}
+                        <button
+                            class="text-left font-medium text-primary underline underline-offset-2"
+                            aria-label={row.title + " · " + row.action}
+                            {disabled}
+                            onclick={() =>
+                                "run_id" in item
+                                    ? openManagedRun(
+                                          studio,
+                                          { id: item.run_id },
+                                          "charges",
+                                      )
+                                    : openInferenceRequest(
+                                          studio,
+                                          item.request_id,
+                                      )}
+                        >
+                            {row.title}
+                        </button>
+                    {/if}
                     <p class="text-xs text-muted-foreground">
                         {#if !billing || profile}
                             {item.project} / {row.group}

@@ -795,6 +795,51 @@ func TestManagedBudgetAndConcurrencyLimitsHoldBackDispatch(t *testing.T) {
 	r.wait(hex32(runID), "artifact_ready")
 }
 
+func TestManagedAdmissionCountsPythonRunsAndBothStages(t *testing.T) {
+	r := newManagedRig(t, true)
+	digest := r.saveProfile("cluster", func(b object) { b["max_active_runs"] = jsonInt(1) })
+	body := r.body(runID, nil)
+	_, headers := r.review(digest, body)
+	ctx := t.Context()
+	write := func(query string) {
+		t.Helper()
+		if err := r.a.db.Write(ctx, "home", func(q database.Queries) error {
+			_, err := q.Exec(ctx, query)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One Python job consumes a single slot, even with two stage reservations.
+	write(`INSERT INTO managed_runs(id,tenant,profile,create_digest,phase,revision,body) VALUES
+		('prior','demo','cluster','test','serving',1,'{}'),
+		('other','demo','different','test','serving',1,'{}'),
+		('foreign','other','cluster','test','serving',1,'{}')`)
+	write(`INSERT INTO managed_compute_holds(run_id,stage,reserved_micro,held_micro) VALUES
+		('prior','training',10000000,10000000),('prior','serving',6000000,6000000),
+		('other','training',8000000,8000000),('foreign','training',9000000,9000000)`)
+	catalog := r.must(200, "GET", "/v1/managed-runs/catalog", "", nil)
+	if catalog["active_runs"] != float64(1) || catalog["available"] != false {
+		t.Fatalf("expected one occupied slot, got %v", catalog)
+	}
+	r.must(409, "POST", "/v1/managed-runs", body, headers)
+	// The job finishes but one stage is still held. The other costs $9.01.
+	write(`UPDATE managed_runs SET phase='evaluation_failed' WHERE id='prior'`)
+	write(`UPDATE managed_compute_holds SET held_micro=0, charge_micro=9010000, revision=1
+		WHERE run_id='prior' AND stage='training'`)
+	for _, path := range []string{"/v1/managed-runs/prepare", "/v1/managed-runs"} {
+		got := r.must(409, "POST", path, body, headers)
+		if !strings.Contains(str(got["detail"]), "Available USD 4.990000") {
+			t.Fatalf("expected combined profile commitment, got %v", got)
+		}
+	}
+	r.must(200, "POST", "/v1/managed-runs/prepare",
+		r.body(runID, func(m object) { m["max_training_usd"] = "4.99" }), pin(digest))
+	if r.count("SELECT count(*) FROM run_orders") != 0 || r.sim.totalCreates() != 0 {
+		t.Fatal("refused admission created work")
+	}
+}
+
 // The profile's allowance is one budget for every run it funds, not a limit on
 // each request: what earlier runs still hold or were charged comes off it, and
 // that includes finished runs whose hold awaits the provider's billing.

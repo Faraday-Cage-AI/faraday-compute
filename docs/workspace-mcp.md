@@ -936,8 +936,10 @@ Call `list_compute_holds` for a [stage breakdown](workspace-budgets.md#find-the-
 Use `profile` from `workspace.compute_profile.name` to see the Training allowance
 or omit the filter to include prior profiles. Narrow the rows with
 `status="needs_cleanup"` or `status="needs_evidence"`. Pass `next_after` as
-`after` for the next page. Inspect a `run_id` with `training_status`.
-Each stage keeps its own reservation until reconciliation.
+`after` for the next page. Inspect a `run_id` with `training_status` unless
+the row has `operator="go"`. Review those orders with the originating Go
+operator. Their reservations count toward the balance but stay out of
+`billing_holds` until reconciled and removed from the list.
 
 For the current and earlier profiles, call `list_compute_holds` with
 `aws_billing=true`, `group_by_profile=true` and optionally a `project`.
