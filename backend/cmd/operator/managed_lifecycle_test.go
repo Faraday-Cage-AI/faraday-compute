@@ -17,6 +17,7 @@ import (
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/compute"
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/database"
 	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/runs"
+	"github.com/Faraday-Cage-AI/faraday-compute/backend/internal/staging"
 )
 
 // These tests drive the managed-run routes of the operator against a migrated,
@@ -745,6 +746,48 @@ func TestManagedAdmissionChecksComeBeforeDispatch(t *testing.T) {
 	nothing("withdrawn consent")
 	r.must(409, "POST", "/v1/managed-runs/prepare", good, pin(digest))
 	nothing("a quote after withdrawal")
+}
+
+func TestManagedQuotePinsStorageUntilVerifiedPublication(t *testing.T) {
+	r := newManagedRig(t, false)
+	r.svc = newService(t, r.a, r.sim)
+	store := &staging.DirStore{Root: t.TempDir(), Owner: "test", AtRestEncrypted: true}
+	if err := os.Chmod(store.Root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.Archiver = &staging.Archiver{Store: store, Owner: store.Owner, Root: filepath.Join(r.sim.root, "runs"), MaxBytes: 1 << 30, TempDir: t.TempDir()}
+	r.a.managed = r.svc
+	r.svc.Start(t.Context())
+	t.Cleanup(r.svc.Close)
+	digest := r.saveProfile("cluster", nil)
+	body := r.body(runID, nil)
+	price := func(revision int, rate string) {
+		t.Helper()
+		r.must(200, "POST", "/v1/workspace-budget", fmt.Sprintf(`{"limit_usd":"10","reset_day":1,"storage_reserve_usd":"0","projects":[{"project":"claims","limit_usd":"5.25"}],"expected_revision":%d,"archive_usd_per_gib_month":"%s"}`, revision, rate), nil)
+	}
+	price(0, "0.26")
+	blocked := r.must(200, "POST", "/v1/managed-runs/prepare?include_blocked=true", body, pin(digest))
+	if blocked["blocked"] != true || blocked["approval"] != nil || blocked["archive_reserve_usd"] != "0.260000" {
+		t.Fatal("the project cap must include the checkpoint before issuing approval")
+	}
+	price(1, "0.25")
+	quote, headers := r.review(digest, body)
+	if quote["archive_reserve_usd"] != "0.250000" || quote["archive_bytes"] != float64(1<<30) {
+		t.Fatal("quote did not include the approved storage limit and allowance")
+	}
+	price(2, "0.20")
+	r.must(409, "POST", "/v1/managed-runs", body, headers)
+	if r.sim.totalCreates()+r.count("SELECT count(*) FROM managed_archive_holds") != 0 {
+		t.Fatal("stale approval left work or storage")
+	}
+	_, headers = r.review(digest, body)
+	run := r.must(202, "POST", "/v1/managed-runs", body, headers)
+	id := str(run["id"])
+	r.wait(id, "artifact_ready")
+	r.must(202, "POST", "/v1/managed-runs", body, headers)
+	if r.count("SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND project='claims' AND verified=1 AND bytes BETWEEN 1 AND 1073741823", id) != 1 || r.sim.totalCreates() != 1 {
+		t.Fatal("expected one launch and one measured archive after retry")
+	}
 }
 
 func TestManagedBudgetAndConcurrencyLimitsHoldBackDispatch(t *testing.T) {

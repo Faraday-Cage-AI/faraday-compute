@@ -235,7 +235,7 @@ func TestCrashAfterSubmissionDoesNotResubmitOrChargeTwice(t *testing.T) {
 					t.Fatalf("a stale worker's transition: %v", err)
 				}
 				if err := r.jobs.Complete(ctx, *a, nil, func(ctx context.Context, q database.Queries) error {
-					return publish(ctx, q, done, Artifact{SHA256: sha([]byte("x")), AdapterSHA256: sha([]byte("y")), Kind: "causal-lm"})
+					return publish(ctx, q, done, Artifact{SHA256: sha([]byte("x")), AdapterSHA256: sha([]byte("y")), Kind: "causal-lm"}, 0)
 				}); !errors.Is(err, jobs.ErrStaleClaim) {
 					t.Fatalf("a stale worker's commit: %v", err)
 				}

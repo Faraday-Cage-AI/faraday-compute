@@ -44,7 +44,7 @@ type Archiver struct {
 	Root string
 	// TempDir holds the archive while it is built. Default os.TempDir.
 	TempDir string
-	// MaxBytes bounds the unpacked archive. Default 16 GiB.
+	// MaxBytes bounds both the unpacked and stored archive. Default 16 GiB.
 	MaxBytes int64
 }
 
@@ -54,7 +54,8 @@ const (
 	receiptName   = "receipt.json"
 )
 
-func (a *Archiver) max() int64 {
+// MaxStoredBytes is the per-run ceiling the operator reserves before training.
+func (a *Archiver) MaxStoredBytes() int64 {
 	if a.MaxBytes > 0 {
 		return a.MaxBytes
 	}
@@ -81,11 +82,17 @@ type published struct {
 }
 
 func (a *Archiver) Archive(ctx context.Context, o runs.Order, art runs.Artifact) (runs.Archive, error) {
-	out, err := a.archive(ctx, o, art)
+	return a.ArchiveWithGuard(ctx, o, art, nil)
+}
+
+// ArchiveWithGuard calls beforePut only when a new object is about to be
+// written. An existing verified object can be recovered without a new upload.
+func (a *Archiver) ArchiveWithGuard(ctx context.Context, o runs.Order, art runs.Artifact, beforePut func() error) (runs.Archive, error) {
+	out, err := a.archive(ctx, o, art, beforePut)
 	return out, classify(ctx, err)
 }
 
-func (a *Archiver) archive(ctx context.Context, o runs.Order, art runs.Artifact) (runs.Archive, error) {
+func (a *Archiver) archive(ctx context.Context, o runs.Order, art runs.Artifact, beforePut func() error) (runs.Archive, error) {
 	if len(art.Files) == 0 || art.SHA256 == "" {
 		return runs.Archive{}, fmt.Errorf("%w: there is no verified checkpoint", ErrArchive)
 	}
@@ -124,10 +131,18 @@ func (a *Archiver) archive(ctx context.Context, o runs.Order, art runs.Artifact)
 	if err != nil {
 		return runs.Archive{}, err
 	}
+	if size <= 0 || size > a.MaxStoredBytes() {
+		return runs.Archive{}, fmt.Errorf("%w: stored checkpoint exceeds the approved archive limit", ErrArchive)
+	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return runs.Archive{}, err
 	}
 	out := runs.Archive{Key: ArchiveKey(o.ID, art.SHA256), SHA256: hex.EncodeToString(sum.Sum(nil)), Bytes: size, Members: members}
+	if beforePut != nil {
+		if err := beforePut(); err != nil {
+			return runs.Archive{}, err
+		}
+	}
 	if err := a.Store.Put(ctx, out.Key, file, out.Bytes, out.SHA256); err != nil {
 		return runs.Archive{}, err
 	}
@@ -178,6 +193,9 @@ func (a *Archiver) existing(ctx context.Context, runID string, art runs.Artifact
 	if head == nil || head.SHA256 != p.Archive.SHA256 || head.Bytes != p.Archive.Bytes {
 		return runs.Archive{}, false, nil
 	}
+	if head.Bytes <= 0 || head.Bytes > a.MaxStoredBytes() {
+		return runs.Archive{}, false, fmt.Errorf("%w: existing checkpoint exceeds the approved archive limit", ErrArchive)
+	}
 	if err := a.readBack(ctx, p.Archive, art, receipt); err != nil {
 		if errors.Is(err, ErrArchive) {
 			return runs.Archive{}, false, nil // damaged: replace it
@@ -206,7 +224,7 @@ func (a *Archiver) build(w io.Writer, adapterDir string, receipt []byte, art run
 		total += f.Bytes
 		names = append(names, n)
 	}
-	if total > a.max() {
+	if total > a.MaxStoredBytes() {
 		return 0, fmt.Errorf("%w: the checkpoint is larger than the archive limit", ErrArchive)
 	}
 	sort.Strings(names)
@@ -317,7 +335,7 @@ func (a *Archiver) readBack(ctx context.Context, arch runs.Archive, art runs.Art
 			return fmt.Errorf("%w: the archive holds a link, a special file or a duplicate", ErrArchive)
 		}
 		seen[h.Name] = true
-		if unpacked += h.Size; unpacked > a.max() {
+		if unpacked += h.Size; unpacked > a.MaxStoredBytes() {
 			return fmt.Errorf("%w: the archive unpacks past its limit", ErrArchive)
 		}
 		if h.Name == receiptMember {
