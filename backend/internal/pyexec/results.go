@@ -214,3 +214,37 @@ func checkHarbor(spec Spec, f fields) error {
 	}
 	return nil
 }
+
+// HarborPassed revalidates persisted worker evidence against the reviewed task
+// selection and dataset. A trial with an execution error cannot pass.
+func HarborPassed(spec Spec, raw json.RawMessage, dataset string) (bool, error) {
+	if spec.Kind != HarborCheck {
+		return false, errors.New("expected a Harbor check")
+	}
+	if _, err := validateResult(spec, raw); err != nil {
+		return false, err
+	}
+	var h struct {
+		Environment string `json:"environment_id"`
+		Dataset     string `json:"dataset_sha256"`
+		Passed      bool
+		Trials      []struct{ Error bool }
+	}
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return false, err
+	}
+	for _, a := range spec.Artifacts {
+		if a.Kind == "environments" && a.ID != h.Environment {
+			return false, errors.New("Harbor environment changed")
+		}
+	}
+	if h.Dataset != dataset {
+		return false, errors.New("Harbor dataset changed")
+	}
+	for _, trial := range h.Trials {
+		if trial.Error {
+			return false, nil
+		}
+	}
+	return h.Passed, nil
+}

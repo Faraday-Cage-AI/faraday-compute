@@ -100,6 +100,9 @@ func (o *operator) drain(s *http.Server, delay <-chan time.Time, timeout time.Du
 }
 
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "benchmark" {
+		return benchmarkCLI(os.Args[2:])
+	}
 	c, err := loadConfig()
 	if err != nil {
 		return err

@@ -254,6 +254,12 @@ func TestRealHarborFixture(t *testing.T) {
 	if err := json.Unmarshal(res, &r); err != nil || !r.Passed || r.Checked != 3 || len(r.Trials) != 3 {
 		t.Fatalf("result %s (%v)", res, err)
 	}
+	if pass, err := HarborPassed(f.harborSpec(3), res, f.Harbor.Files["dev.tasks.jsonl"]); err != nil || !pass {
+		t.Fatalf("benchmark receipt: %v, %v", pass, err)
+	}
+	if _, err := HarborPassed(f.harborSpec(2), res, f.Harbor.Files["dev.tasks.jsonl"]); err == nil {
+		t.Fatal("accepted mismatched task set")
+	}
 	if len(seen) < 3 || seen[len(seen)-1].Stage != "finish" {
 		t.Errorf("progress %+v", seen)
 	}
