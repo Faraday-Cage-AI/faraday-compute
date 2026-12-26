@@ -50,7 +50,21 @@ type Archive struct {
 // artifact. An error wrapping ErrTransient is retried; any other error fails
 // the run and nothing is registered.
 type Archiver interface {
-	Archive(ctx context.Context, o Order, a Artifact) (Archive, error)
+	MaxStoredBytes() int64
+	// Call beforePut immediately before the first write and abort on error.
+	ArchiveWithGuard(ctx context.Context, o Order, a Artifact, beforePut func() error) (Archive, error)
+}
+
+// ArchiveLimit returns zero only when no private archive will be written.
+// A configured writer without a bound cannot obtain a valid quote.
+func ArchiveLimit(a Archiver) int64 {
+	if a == nil {
+		return 0
+	}
+	if size := a.MaxStoredBytes(); size > 0 {
+		return size
+	}
+	return -1
 }
 
 // ProgressSource reads how far a training resource has got. It is advisory:
@@ -160,6 +174,18 @@ func (o *Orchestrator) step(ctx context.Context, c jobs.Claim, ord Order) (*jobs
 	if ord.StopRequestedAt != nil && (ord.Phase == Queued || ord.Phase == Staging || ord.Phase == Training || ord.Phase == Verifying) {
 		_, err := o.transition(ctx, c, ord, Stopping, map[string]any{"reason": ord.StopReason}, "")
 		return nil, err
+	}
+	// A replacement worker must honor the approved storage limit before it
+	// creates paid resources and again before it publishes a checkpoint.
+	limit := ArchiveLimit(o.Archiver)
+	if (ord.Phase == Staging || ord.Phase == Verifying) && limit != ord.Plan.ArchiveBytes {
+		legacy, err := o.legacyArchive(ctx, c, ord, limit)
+		if err != nil {
+			return nil, err
+		}
+		if !legacy {
+			return o.fail(ctx, c, ord, "The checkpoint storage configuration changed after approval")
+		}
 	}
 	switch ord.Phase {
 	case Queued:
@@ -322,6 +348,42 @@ func (o *Orchestrator) recordProgress(ctx context.Context, c jobs.Claim, ord Ord
 	}
 }
 
+// beginArchive records the possibility of a stored object before the first
+// upload. From here on, a lost reply or cancellation cannot prove zero bytes.
+func (o *Orchestrator) beginArchive(ctx context.Context, c jobs.Claim, ord Order, limit int64) error {
+	return o.DB.Write(ctx, o.Schema, func(q database.Queries) error {
+		if err := fence(ctx, q, c); err != nil {
+			return err
+		}
+		cur, err := lock(ctx, q, ord.ID)
+		if err != nil {
+			return err
+		}
+		if cur.Revision != ord.Revision || cur.Phase != Verifying || cur.StopRequestedAt != nil {
+			return ErrChanged
+		}
+		if cur.Plan.ArchiveBytes == 0 {
+			if err := o.reserveLegacyArchive(ctx, q, cur, limit); err != nil {
+				return err
+			}
+		}
+		var reserved, started bool
+		if err := q.QueryRow(ctx, `SELECT
+			EXISTS(SELECT 1 FROM managed_archive_holds WHERE run_id=$1 AND project=$2 AND bytes=$3 AND verified=0),
+			EXISTS(SELECT 1 FROM managed_events WHERE run_id=$1 AND action='archive_started')`,
+			cur.ID, cur.Plan.Project, limit).Scan(&reserved, &started); err != nil {
+			return err
+		}
+		if !reserved {
+			return ErrChanged
+		}
+		if started {
+			return nil
+		}
+		return event(ctx, q, cur.ID, "archive_started", actor, map[string]any{"bytes": limit})
+	})
+}
+
 func (o *Orchestrator) verify(ctx context.Context, c jobs.Claim, ord Order) (*jobs.Outcome, error) {
 	art, err := o.Verifier.Verify(ctx, ord)
 	if err != nil {
@@ -342,13 +404,19 @@ func (o *Orchestrator) verify(ctx context.Context, c jobs.Claim, ord Order) (*jo
 	case !done:
 		return nil, errCleanupPending
 	}
+	limit := ArchiveLimit(o.Archiver)
 	if o.Archiver != nil {
 		if err := o.fault("before_archive"); err != nil {
 			return nil, err
 		}
-		archive, err := o.Archiver.Archive(ctx, ord, art)
+		archive, err := o.Archiver.ArchiveWithGuard(ctx, ord, art, func() error {
+			return o.beginArchive(ctx, c, ord, limit)
+		})
 		switch {
 		case err == nil:
+			if archive.Bytes < 1 || archive.Bytes > limit || !isDigest(archive.SHA256) || archive.Key == "" {
+				return o.fail(ctx, c, ord, "The checkpoint archive did not match the approved storage limit or receipt")
+			}
 			art.Archive = &archive
 		case ctx.Err() != nil:
 			return nil, context.Cause(ctx)
@@ -366,13 +434,13 @@ func (o *Orchestrator) verify(ctx context.Context, c jobs.Claim, ord Order) (*jo
 	}
 	return &jobs.Outcome{
 		Result: json.RawMessage(`{"phase":"artifact_ready"}`),
-		Commit: func(ctx context.Context, q database.Queries) error { return publish(ctx, q, ord, art) },
+		Commit: func(ctx context.Context, q database.Queries) error { return publish(ctx, q, ord, art, limit) },
 	}, nil
 }
 
 // publish ends a run that trained: the checkpoint, the phase change and the
 // charge are written together, in the transaction that finishes the job.
-func publish(ctx context.Context, q database.Queries, ord Order, art Artifact) error {
+func publish(ctx context.Context, q database.Queries, ord Order, art Artifact, limit int64) error {
 	cur, err := lock(ctx, q, ord.ID)
 	if err != nil {
 		return err
@@ -388,6 +456,25 @@ func publish(ctx context.Context, q database.Queries, ord Order, art Artifact) e
 		},
 	}
 	if art.Archive != nil {
+		// An older worker may have written and verified this object before
+		// storage holds existed. Record only the proven size on recovery.
+		if cur.Plan.ArchiveBytes == 0 {
+			if _, err := q.Exec(ctx, `
+				INSERT INTO managed_archive_holds(run_id,project,bytes,verified)
+				VALUES ($1,$2,$3,0) ON CONFLICT(run_id) DO NOTHING`, cur.ID, cur.Plan.Project, limit); err != nil {
+				return err
+			}
+		}
+		tag, err := q.Exec(ctx, `
+			UPDATE managed_archive_holds SET bytes=$4, verified=1
+			WHERE run_id=$1 AND project=$2 AND bytes=$3 AND verified=0`,
+			cur.ID, cur.Plan.Project, limit, art.Archive.Bytes)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrChanged
+		}
 		patch["artifact"].(map[string]any)["archive"] = art.Archive
 	}
 	if !local {
@@ -494,6 +581,14 @@ func finishStop(ctx context.Context, q database.Queries, ord Order) error {
 	}
 	next, err := move(ctx, q, cur, cur.StopFinal, patch, "")
 	if err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `
+			UPDATE managed_archive_holds SET bytes=0
+			WHERE run_id=$1 AND project=$2 AND bytes>0 AND verified=0
+			AND NOT EXISTS (SELECT 1 FROM managed_events WHERE run_id=$1 AND action='archive_started')
+			AND (bytes=$3 OR EXISTS (SELECT 1 FROM managed_events WHERE run_id=$1 AND action='archive_reserved'))`,
+		cur.ID, cur.Plan.Project, cur.Plan.ArchiveBytes); err != nil {
 		return err
 	}
 	if !free {

@@ -544,8 +544,17 @@ Both admission paths count the profile's active runs, reservations and recorded
 charges across the two ledgers. Python's compute holds and charge reviews also
 include Go training orders bound to the tenant and saved profile. Their
 `operator=go` rows carry no Python job receipt or AWS billing lookup.
-Keep a single writer per workspace. Archive reserves, checkpoint downloads
-and settlement still need the operator that created the run.
+Every new training hold includes a storage record, zero when archiving is off.
+With an archiver, the quote shows `archive_bytes` and the separate monthly
+`archive_reserve_usd`. Admission checks both caps again. Publication replaces
+the reservation with the verified object size. A stop before upload releases
+the reservation. An uncertain upload keeps it pending until reconciled.
+For an in-flight run admitted before storage records existed, recovery checks
+the original submission and reserves room before dispatch or a new upload.
+It can recover an already stored checkpoint by reading and verifying it.
+Unproven historical records still require review before enabling storage
+pricing. Keep a single writer per workspace. Checkpoint downloads and settlement
+still need the operator that created the run.
 
 ### Managed-run routes
 

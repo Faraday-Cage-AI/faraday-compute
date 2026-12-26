@@ -477,7 +477,16 @@ func (a *api) buildPlan(ctx context.Context, q database.Queries, ws workspace, p
 	if err != nil {
 		return runs.Plan{}, nil, err
 	}
+	archiveBytes := runs.ArchiveLimit(a.managed.Archiver)
+	if archiveBytes < 0 || archiveBytes > 64<<30 {
+		return runs.Plan{}, nil, conflict("Check the checkpoint storage limit before training")
+	}
+	archiveReserve, err := (budget.Monthly{}).ArchiveAllowance(ctx, q, archiveBytes)
+	if err != nil {
+		return runs.Plan{}, nil, err
+	}
 	return runs.Plan{
+		ArchiveBytes: archiveBytes, ArchiveReserveMicro: archiveReserve,
 		Project: profile.project, Profile: profile.name, Target: profile.target, MaxTrainingUSD: req.MaxTrainingUSD,
 		DeadlineSeconds: req.timeout(), Binding: raw, Resource: resource,
 	}, source, nil
@@ -522,7 +531,7 @@ func (a *api) prepareRun(w http.ResponseWriter, r *http.Request, ws workspace, p
 		if err != nil {
 			return apiError{422, err.Error()}
 		}
-		if blocks, err = (budget.Monthly{}).FundingBlocks(ctx, q, map[string]int64{plan.Project: hold}, 0); err != nil {
+		if blocks, err = (budget.Monthly{}).FundingBlocks(ctx, q, map[string]int64{plan.Project: hold}, plan.ArchiveBytes); err != nil {
 			return err
 		}
 		usage, err := readProfileUsage(ctx, q, ws.tenant, profile.name)
@@ -556,6 +565,10 @@ func (a *api) prepareRun(w http.ResponseWriter, r *http.Request, ws workspace, p
 		"source":           object{"kind": req.Source.Kind, "id": req.Source.ID, "dataset_sha256": source["sha256"], "counts": source["counts"]},
 		"max_training_usd": req.MaxTrainingUSD, "hold_usd": req.MaxTrainingUSD, "training_timeout_seconds": plan.DeadlineSeconds,
 		"quote_sha256": digest, "blocked": len(reasons) > 0, "blocks": reasons,
+	}
+	if plan.ArchiveBytes > 0 {
+		quote["archive_bytes"] = jsonInt(plan.ArchiveBytes)
+		quote["archive_reserve_usd"] = budget.Dollars(plan.ArchiveReserveMicro)
 	}
 	if len(reasons) > 0 {
 		// A blocked quote can be read for planning but cannot be approved.
