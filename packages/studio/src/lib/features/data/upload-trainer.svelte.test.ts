@@ -1746,8 +1746,17 @@ it.each(["accept", "decline", "changed"])(
             await expect
                 .element(page.getByText(/\$3.94 total limit with retry/))
                 .toBeVisible();
+            const headline = (usd: string) =>
+                expect
+                    .element(page.getByText(usd, { exact: true }))
+                    .toBeVisible();
+            await headline("$2.69");
             await retry.click();
-            if (mode === "decline") await retry.click();
+            await headline("$3.94");
+            if (mode === "decline") {
+                await retry.click();
+                await headline("$2.69");
+            }
         }
         expect(
             writesOf(h.calls).filter((c) => c.path === "/v1/managed-runs"),

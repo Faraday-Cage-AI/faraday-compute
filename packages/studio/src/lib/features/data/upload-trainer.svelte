@@ -1690,13 +1690,17 @@
             gapSource === dataset.id &&
             report?.training_gaps === true,
     );
-    // Round up so the headline never understates the hold.
+    // Match the limit start() submits, including storage and a selected retry.
+    // Round up so the headline never understates it.
     function maximum(q: NonNullable<typeof quote>) {
-        const total =
+        const plan =
+            retrySelected && retryOffer ? retryOffer.workflow : q.workflow;
+        const holds =
             Number(q.compute_hold_usd) +
             (method !== "reward" && q.request.serving_requests
                 ? Number(q.inference_hold_usd)
                 : 0);
+        const total = Math.max(holds, Number(plan?.limits_usd.combined ?? 0));
         return "$" + (Math.ceil(total * 100 - 1e-6) / 100).toFixed(2);
     }
 </script>
