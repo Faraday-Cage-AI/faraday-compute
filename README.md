@@ -149,7 +149,7 @@ array or JSONL export (UTF-8, up to 1 MiB and 1,000 records).
    and approval reference. **Save and check evals** stores just the reviewed fields,
    hashed group IDs, row numbers and approval metadata. Studio checks the grader and
    shows how often the most common training answer would pass on development. No GPU starts.
-3. Review the test split, model and budget holds. **Start training on AWS** runs supervised
+3. Review the test split, model and budget holds. **Start training** runs supervised
    LoRA and scores held-out answers. Only passing models proceed to inference. Open the run
    and choose **Try model** while the endpoint is ready.
 
