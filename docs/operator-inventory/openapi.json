@@ -20448,6 +20448,103 @@
     ]
    }
   },
+  "/v1/environments/datasets/{dataset_id}/benchmarks/baseline": {
+   "get": {
+    "description": "Compare up to twelve saved scores. Pair candidate run IDs and endpoints in order.",
+    "operationId": "dataset_baseline_v1_environments_datasets__dataset_id__benchmarks_baseline_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "dataset_id",
+      "required": true,
+      "schema": {
+       "pattern": "^[a-f0-9]{64}$",
+       "title": "Dataset Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "run_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Run Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "baseline",
+      "required": true,
+      "schema": {
+       "pattern": "^[a-z][a-z0-9-]{0,62}$",
+       "title": "Baseline",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "candidate_run_id",
+      "required": true,
+      "schema": {
+       "items": {
+        "format": "uuid",
+        "type": "string"
+       },
+       "maxItems": 12,
+       "minItems": 1,
+       "title": "Candidate Run Id",
+       "type": "array"
+      }
+     },
+     {
+      "in": "query",
+      "name": "candidate",
+      "required": true,
+      "schema": {
+       "items": {
+        "pattern": "^[a-z][a-z0-9-]{0,62}$",
+        "type": "string"
+       },
+       "maxItems": 12,
+       "minItems": 1,
+       "title": "Candidate",
+       "type": "array"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "security": [
+     {
+      "HTTPBearer": []
+     }
+    ],
+    "summary": "Dataset Baseline",
+    "tags": [
+     "Workflow environments"
+    ]
+   }
+  },
   "/v1/environments/datasets/{dataset_id}/benchmarks/changes": {
    "get": {
     "description": "Compare two saved scores by measured task and repeat. Does not call a model.",

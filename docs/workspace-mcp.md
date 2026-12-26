@@ -1563,6 +1563,26 @@ fill a missing price.
 Latency includes time waiting for request limits. Check
 `baseline_requests_per_minute` and `candidate_requests_per_minute` for
 differences. A null limit means Studio did not pace that endpoint.
+
+For multiple saved results in that group, call `compare_results` with
+`dataset_id`, `run_id`, `baseline` and a `candidates` list of one to twelve
+pairs. Use the run IDs and endpoint names returned by `list_runs`.
+
+```json
+{
+  "dataset_id": "<dataset digest>",
+  "run_id": "<reference run UUID>",
+  "baseline": "reference",
+  "candidates": [
+    { "run_id": "<reference run UUID>", "endpoint": "small" },
+    { "run_id": "<second run UUID>", "endpoint": "small" }
+  ]
+}
+```
+
+Each entry in `rows` has paired counts and the same metrics as a single
+comparison. Rows follow the request order. An incomplete or incompatible
+selection fails as a group. Use the single-pair form for individual task IDs.
 Earlier operators can return task outcomes alone. See
 [saved model comparisons](paired-workflow-comparisons.md#check-what-changed-between-two-saved-models).
 

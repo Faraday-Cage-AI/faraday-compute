@@ -1,4 +1,4 @@
-"""Descriptive paired outcomes for two saved models, including across different runs."""
+"""Pair saved models on measured tasks and repetitions, including across runs."""
 
 from collections import Counter
 from decimal import Decimal
@@ -51,16 +51,15 @@ def _metrics(before, after):
     return result
 
 
-def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
-    """Never join by row order, mutable endpoint label, task text, or a client-supplied group."""
-    if (run_id, baseline) == (candidate_run_id, candidate):
-        raise Conflict("Select a different model or run to compare.")
-    reports = {}
+def _scores(service, dataset_id, selections):
+    """Read each run once in one ledger snapshot. Keep only the selected evidence."""
+    scores = {}
+    group = None
     with service.store.connection() as db:
         db.execute("BEGIN")
         dataset = service.artifacts.metadata("datasets", dataset_id)
         service.eligibility.require(dataset, db)
-        for key in dict.fromkeys((run_id, candidate_run_id)):
+        for key in dict.fromkeys(run for run, _ in selections):
             row = db.execute(
                 "SELECT environment_id FROM environment_dataset_runs "
                 "WHERE dataset_id=? AND run_id=?",
@@ -78,20 +77,20 @@ def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
             summary = _summary(service, report, manifest)
             if not summary["comparison_group"] or summary["original_prompt_only"]:
                 raise Conflict("Choose verified runs with a fixed prompt.")
-            reports[key] = report, summary
-    group = reports[run_id][1]["comparison_group"]
-    if reports[candidate_run_id][1]["comparison_group"] != group:
-        raise Conflict("Choose the same task set, grader and run settings.")
+            if group is None:
+                group = summary["comparison_group"]
+            elif summary["comparison_group"] != group:
+                raise Conflict("Choose the same task set, grader and run settings.")
+            for score in summary["rows"]:
+                selection = key, score["endpoint"]
+                if selection in selections:
+                    scores[selection] = _trials(report, selection[1], score), score
+    if len(scores) != len(selections):
+        raise Conflict("Choose a model from its saved report.")
+    return group, scores
 
-    def select(key, model):
-        report, summary = reports[key]
-        score = next((r for r in summary["rows"] if r["endpoint"] == model), None)
-        if not score:
-            raise Conflict("Choose a model from its saved report.")
-        return _trials(report, model, score), score
 
-    before, left_score = select(run_id, baseline)
-    after, right_score = select(candidate_run_id, candidate)
+def _pair(before, after, *, details):
     if before.keys() != after.keys():
         raise Conflict("These runs do not share the same measured tasks.")
     labels = {
@@ -106,7 +105,7 @@ def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
         right = after[key]
         category = labels[left == "passed", right == "passed"]
         counts[category] += 1
-        if category != "both_passed":
+        if details and category != "both_passed":
             items.append(
                 {
                     "task_id": key[0],
@@ -116,23 +115,51 @@ def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
                     "after": right,
                 }
             )
-    return {
+    return dict(counts), items
+
+
+def compare_saved(service, dataset_id, run_id, baseline, candidates, *, details=False):
+    """Never join by row order, mutable model label, task text or client-supplied group."""
+    reference = run_id, baseline
+    selections = dict.fromkeys([reference, *candidates])
+    if not candidates or len(selections) != len(candidates) + 1:
+        raise Conflict("Choose distinct model and run pairs.")
+    group, scores = _scores(service, dataset_id, selections)
+    before, left = scores[reference]
+    common = {
         "dataset_id": dataset_id,
         "comparison_group": group,
         "run_id": run_id,
         "baseline": baseline,
-        "candidate_run_id": candidate_run_id,
-        "candidate": candidate,
-        "counts": dict(counts),
-        "metrics": _metrics(left_score, right_score),
-        "warmup_trials_per_model": left_score["warmup_trials"],
-        "baseline_requests_per_minute": left_score["requests_per_minute"],
-        "candidate_requests_per_minute": right_score["requests_per_minute"],
+        "warmup_trials_per_model": left["warmup_trials"],
+        "baseline_requests_per_minute": left["requests_per_minute"],
         "cost_scope": "recorded_model_charges",
         "includes_full_operating_cost": False,
         "provider_verified": False,
         "trials": len(before),
         "unique_tasks": len({task for task, _ in before}),
-        "items": items,
         "model_requests_made": 0,
     }
+    rows = []
+    for key in candidates:
+        after, right = scores[key]
+        counts, items = _pair(before, after, details=details)
+        row = {
+            "candidate_run_id": key[0],
+            "candidate": key[1],
+            "counts": counts,
+            "metrics": _metrics(left, right),
+            "candidate_requests_per_minute": right["requests_per_minute"],
+        }
+        if details:
+            row["items"] = items
+        rows.append(row)
+    return {**common, "rows": rows}
+
+
+def changes(service, dataset_id, run_id, baseline, candidate_run_id, candidate):
+    result = compare_saved(
+        service, dataset_id, run_id, baseline, [(candidate_run_id, candidate)], details=True
+    )
+    (row,) = result.pop("rows")
+    return {**result, **row}

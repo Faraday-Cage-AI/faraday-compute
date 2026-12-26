@@ -13,11 +13,11 @@ Files:
 
 ## Summary
 
-- The default export has **279 operations on 244 paths**. FC-46 recorded 161 routes at `fbdb129` (13 Dec), so the surface grew by about 118 operations since then. Counting rules may differ.
+- The default export has **283 operations on 248 paths**. FC-46 recorded 161 routes at `fbdb129` (13 Dec), so the surface grew by about 122 operations since then. Counting rules may differ.
 - Another 12 routes mount only when the host enables local LoRA. They are listed in `routes.json` with `"conditional": true` and are not in the export.
-- Proposed decisions for the 279: **221 keep, 56 replace, 2 retire**.
-- Callers by surface (a route can have several): Studio 269 routes, MCP 115, internal ops 29, external clients 20, SDKs 7. Three routes have no runtime caller.
-- 165 routes carry a note in `routes.json` (`flag`). Section "Findings" lists the ones that matter for the rebuild.
+- Proposed decisions for the 283: **225 keep, 56 replace, 2 retire**.
+- Callers by surface (a route can have several): Studio 270 routes, MCP 116, internal ops 29, external clients 22, SDKs 7. Four routes have no runtime caller.
+- 168 routes carry a note in `routes.json` (`flag`). Section "Findings" lists the ones that matter for the rebuild.
 
 What the decisions mean:
 
@@ -667,6 +667,7 @@ Callers lists surfaces with a runtime caller. ⚑ marks a route with a note in `
 | `GET /v1/environments/company-example` | any role | read-only; generates synthetic company snapshots preview, no model calls | studio | replace ⚑ |
 | `POST /v1/environments/company-example` | admin or operator role | writes environment artifact files from generated synthetic records; no model calls | studio | replace ⚑ |
 | `GET /v1/environments/datasets/{dataset_id}/benchmarks` | any role | read-only; saved scores and charges per dataset version, no model calls | studio, mcp | keep |
+| `GET /v1/environments/datasets/{dataset_id}/benchmarks/baseline` | any role | read-only, compares saved results against one baseline without model calls | studio, mcp | keep |
 | `GET /v1/environments/datasets/{dataset_id}/benchmarks/changes` | any role | read-only; compares two saved scores per task and repeat, no model calls | studio, mcp | keep |
 | `POST /v1/environments/example` | admin or operator role | writes environment artifact files from a 60-task synthetic fixture; no model calls | studio, internal-ops | replace ⚑ |
 | `GET /v1/environments/example-file` | any role | read-only; returns the synthetic example content | studio | replace |

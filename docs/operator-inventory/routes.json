@@ -1655,6 +1655,34 @@
  },
  {
   "method": "GET",
+  "path": "/v1/environments/datasets/{dataset_id}/benchmarks/baseline",
+  "area": "Workflow environments",
+  "handler": "faraday_compute.environment_api:dataset_baseline:113",
+  "access": "any role",
+  "principals": "Operator token or company sign-in (admin/member/viewer; GET not role-gated). Trace and inference credentials get 403.",
+  "scope": "any workspace",
+  "side_effects": "read-only; matches saved results to one baseline in a single snapshot, no model calls",
+  "callers": [
+   {
+    "surface": "studio",
+    "file": "packages/studio/src/lib/features/data/dataset-changes.svelte"
+   },
+   {
+    "surface": "mcp",
+    "file": "src/faraday_compute/mcp/benchmarks.py"
+   }
+  ],
+  "tests_only": false,
+  "docs": [
+   "docs/paired-workflow-comparisons.md"
+  ],
+  "decision": "keep",
+  "reason": "Compare multiple saved model results against a chosen baseline.",
+  "confidence": "high",
+  "flag": ""
+ },
+ {
+  "method": "GET",
   "path": "/v1/environments/datasets/{dataset_id}/benchmarks/changes",
   "area": "Workflow environments",
   "handler": "faraday_compute.environment_api:dataset_changes:97",

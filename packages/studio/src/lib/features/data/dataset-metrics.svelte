@@ -1,7 +1,8 @@
 <script lang="ts">
-    import { measurementCost } from "../environments/comparisons/measurements.ts";
-    import { milliseconds, type MatchedMetrics } from "./dataset-history.ts";
-
+    import {
+        formatMetric as format,
+        type MatchedMetrics,
+    } from "./dataset-history.ts";
     let {
         metrics,
         warmups,
@@ -47,34 +48,6 @@
                 ),
         ),
     );
-
-    function format(key: Key, value: number | string | null, change = false) {
-        if (value == null || value === "" || !Number.isFinite(Number(value)))
-            return "—";
-        const raw = Number(value);
-        if (change && raw === 0) return "Same";
-        const prefix = !change ? "" : raw < 0 ? "−" : "+";
-        const n = Math.abs(raw);
-        switch (key) {
-            case "pass_rate":
-                return (
-                    prefix +
-                    (n > 0 && n < 0.0001
-                        ? "<0.01"
-                        : (n * 100).toLocaleString(undefined, {
-                              maximumFractionDigits: 2,
-                          })) +
-                    (change ? " pp" : "%")
-                );
-            case "tokens":
-                return prefix + n.toLocaleString();
-            case "p50_ms":
-            case "p95_ms":
-                return prefix + milliseconds(n);
-            default:
-                return prefix + measurementCost(n);
-        }
-    }
 </script>
 
 {#if reversal}

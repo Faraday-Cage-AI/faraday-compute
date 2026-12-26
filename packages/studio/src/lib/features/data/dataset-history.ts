@@ -1,3 +1,5 @@
+import { measurementCost } from "../environments/comparisons/measurements.ts";
+
 const phaseKeys = [
     "warmup_usd",
     "measured_usd",
@@ -164,6 +166,18 @@ export function validMetrics(
         !metrics?.pass_rate ||
         !Number.isSafeInteger(trials) ||
         trials <= 0 ||
+        !counts ||
+        ![
+            counts.fixed,
+            counts.regressed,
+            counts.both_passed,
+            counts.both_missed,
+        ].every((value) => Number.isSafeInteger(value) && value >= 0) ||
+        counts.fixed +
+            counts.regressed +
+            counts.both_passed +
+            counts.both_missed !==
+            trials ||
         metrics.pass_rate.baseline !==
             (counts.both_passed + counts.regressed) / trials ||
         metrics.pass_rate.candidate !==
@@ -200,6 +214,24 @@ export function validMetrics(
                 4 * Number.EPSILON * Math.max(a, b)
         )
             return false;
+    }
+    for (const side of ["baseline", "candidate"] as const) {
+        const total = metrics.recorded_usd[side];
+        const unit = metrics.usd_per_correct[side];
+        const passed =
+            counts.both_passed +
+            (side === "baseline" ? counts.regressed : counts.fixed);
+        if (total === null || passed === 0) {
+            if (unit !== null) return false;
+        } else {
+            const expected = Number(total) / passed;
+            if (
+                unit === null ||
+                Math.abs(Number(unit) - expected) >
+                    5e-13 + Number.EPSILON * expected
+            )
+                return false;
+        }
     }
     if (!split) return true;
     return (["baseline", "candidate"] as const).every((side) =>
@@ -269,4 +301,36 @@ export function sortedScores(
             right = rank(b);
         return left === right ? 0 : left - right;
     });
+}
+
+export function formatMetric(
+    key: keyof MatchedMetrics,
+    value: number | string | null,
+    change = false,
+) {
+    if (value == null || value === "" || !Number.isFinite(Number(value)))
+        return "—";
+    const raw = Number(value);
+    if (change && raw === 0) return "Same";
+    const prefix = !change ? "" : raw < 0 ? "−" : "+";
+    const n = Math.abs(raw);
+    switch (key) {
+        case "pass_rate":
+            return (
+                prefix +
+                (n > 0 && n < 0.0001
+                    ? "<0.01"
+                    : (n * 100).toLocaleString(undefined, {
+                          maximumFractionDigits: 2,
+                      })) +
+                (change ? " pp" : "%")
+            );
+        case "tokens":
+            return prefix + n.toLocaleString();
+        case "p50_ms":
+        case "p95_ms":
+            return prefix + milliseconds(n);
+        default:
+            return prefix + measurementCost(n);
+    }
 }

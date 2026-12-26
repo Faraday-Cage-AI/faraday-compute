@@ -182,6 +182,31 @@ it("rejects partial and reversed differences, while allowing null measurements a
     ])
         expect(validMetrics({ ...split, ...change }, counts, 3)).toBe(false);
     expect(validMetrics(metrics, counts, 4)).toBe(false);
+    expect(validMetrics(metrics, { ...counts, both_missed: 1 }, 3)).toBe(false);
+    expect(
+        validMetrics(
+            metrics,
+            { fixed: 3, regressed: 1, both_passed: 0, both_missed: -1 },
+            3,
+        ),
+    ).toBe(false);
+    expect(
+        validMetrics({ ...metrics, recorded_usd: unavailable }, counts, 3),
+    ).toBe(false);
+    expect(
+        validMetrics(
+            {
+                ...metrics,
+                usd_per_correct: {
+                    baseline: "0.10",
+                    candidate: "0.009",
+                    delta: "-0.091",
+                },
+            },
+            counts,
+            3,
+        ),
+    ).toBe(false);
     expect(
         validMetrics(
             { ...metrics, tokens: { ...metrics.tokens, delta: -2 } },
