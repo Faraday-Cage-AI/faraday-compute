@@ -101,6 +101,8 @@ func inferenceFailure(w http.ResponseWriter, err error) {
 
 // aliasBinding is a verified model name that points at one reviewed endpoint.
 type aliasBinding struct {
+	lane, stage, expected           string
+	selected                        object
 	name, digest, endpoint, project string
 	endpointDigest, budgetDigest    string
 	revision                        int64
@@ -401,17 +403,18 @@ func (a *api) consume(ctx context.Context, q database.Queries, ws workspace, p p
 
 // admitted is one admitted request: its reservation, destination and routing.
 type admitted struct {
-	a       *api
-	ws      workspace
-	id      string
-	req     *chatRequest
-	profile *endpointProfile
-	up      *upstream
-	limit   int
-	alias   *aliasBinding
-	p       principal
-	model   string
-	release func()
+	serviceStart time.Time
+	a            *api
+	ws           workspace
+	id           string
+	req          *chatRequest
+	profile      *endpointProfile
+	up           *upstream
+	limit        int
+	alias        *aliasBinding
+	p            principal
+	model        string
+	release      func()
 }
 
 func (r *admitted) application() bool { return r.p.method == "inference_credential" }
@@ -523,6 +526,12 @@ func (a *api) reserve(ctx context.Context, r *admitted, check func() error) erro
 		if err != nil {
 			return err
 		}
+		if r.alias != nil {
+			s := aliasStore{ctx: ctx, q: q}
+			if err := r.verifyAlias(&s, profile); err != nil {
+				return err
+			}
+		}
 		if !profile.enabled {
 			return infErr(403, "This endpoint is disabled.", "endpoint_paused")
 		}
@@ -590,6 +599,10 @@ func (a *api) reserve(ctx context.Context, r *admitted, check func() error) erro
 		if r.alias != nil {
 			body.set("alias_revision", int64(r.alias.revision))
 			body.set("alias_digest", r.alias.digest)
+			if r.alias.rollout {
+				body.set("rollout_stage", r.alias.stage)
+				body.set("rollout_lane", r.alias.lane)
+			}
 		}
 		if r.application() {
 			body.set("application_credential_id", r.p.credentialID)
@@ -597,6 +610,11 @@ func (a *api) reserve(ctx context.Context, r *admitted, check func() error) erro
 		body.set("id", r.id)
 		if _, err := q.Exec(ctx, "INSERT INTO inference_requests(id,endpoint,status,body) VALUES ($1,$2,'pending',$3)", r.id, profile.cfg.Name, pyDumps(body)); err != nil {
 			return err
+		}
+		if r.alias != nil && r.alias.rollout {
+			if _, err := q.Exec(ctx, "INSERT INTO rollout_observations(request_id,stage_id,lane) VALUES($1,$2,$3)", r.id, r.alias.stage, r.alias.lane); err != nil {
+				return err
+			}
 		}
 		if check != nil {
 			// Verification and accounting can outlast a caller's deadline.
@@ -706,6 +724,12 @@ func (r *admitted) finish(ctx context.Context, done *completion, started time.Ti
 	}
 	detail.set("token_cost_basis", basis)
 	detail.set("elapsed_ms", elapsed(started))
+	if r.alias != nil && r.alias.rollout {
+		if r.serviceStart.IsZero() {
+			r.serviceStart = started
+		}
+		detail.set("service_ms", elapsed(r.serviceStart))
+	}
 	detail.set("finish_reason", nilIfEmpty(done.finishReason))
 	detail.set("provider_request_id", nilIfEmpty(done.requestID))
 	detail.set("response_model", nilIfEmpty(done.responseModel))
@@ -725,6 +749,11 @@ func (r *admitted) finish(ctx context.Context, done *completion, started time.Ti
 			return err
 		}
 		var err error
+		if r.alias != nil && r.alias.lane == "shadow" {
+			s := aliasStore{ctx: ctx, q: q, actor: actorOf(r.p)}
+			record, err = s.verdict(r.alias.stage, "shadow", r.id, strings.TrimSpace(done.text) == strings.TrimSpace(r.alias.expected))
+			return err
+		}
 		record, err = readRequest(ctx, q, r.id)
 		return err
 	})

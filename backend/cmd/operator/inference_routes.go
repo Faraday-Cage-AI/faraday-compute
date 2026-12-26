@@ -309,12 +309,13 @@ func (a *api) bindBudget(w http.ResponseWriter, r *http.Request, ws workspace, n
 
 // chatCall is one validated request to /v1/chat/completions.
 type chatCall struct {
-	req           *chatRequest
-	id            string
-	expectedAlias string
-	key           *providerKey
-	queueSeconds  int
-	p             principal
+	shadowExpected string
+	req            *chatRequest
+	id             string
+	expectedAlias  string
+	key            *providerKey
+	queueSeconds   int
+	p              principal
 }
 
 var (
@@ -476,7 +477,8 @@ func chatHeaders(r *http.Request, errs *validationErrors) (id, alias string, que
 // route is InferenceService.route_request: a model name resolves to its
 // reviewed endpoint, and a caller that pinned a version gets that version or
 // a refusal.
-func (a *api) route(ctx context.Context, ws workspace, req *chatRequest, expected string) (*chatRequest, *aliasBinding, error) {
+func (a *api) route(ctx context.Context, ws workspace, call *chatCall) (*chatRequest, *aliasBinding, error) {
+	req, expected := call.req, call.expectedAlias
 	alias, err := a.resolveAlias(ctx, ws, req.model)
 	if err != nil {
 		return nil, nil, err
@@ -489,13 +491,11 @@ func (a *api) route(ctx context.Context, ws workspace, req *chatRequest, expecte
 	if alias == nil {
 		return req, nil, nil
 	}
-	if alias.rollout {
-		e := infErr(501, "This operator does not serve model names with a release rollout yet. Use the Python operator.", "python_only")
-		e.before = true
-		return nil, nil, e
-	}
 	routed := *req
-	routed.model = alias.endpoint
+	routed.model, err = alias.selectTarget(call.id, call.shadowExpected)
+	if err != nil {
+		return nil, nil, err
+	}
 	return &routed, alias, nil
 }
 
@@ -585,7 +585,7 @@ func (a *api) chatComplete(w http.ResponseWriter, r *http.Request, ws workspace,
 		// Pin the model name's version for every retry, even for a caller who
 		// did not ask for one: a promotion while waiting must not send the
 		// prompt to the new endpoint.
-		_, alias, err := a.route(ctx, ws, call.req, call.expectedAlias)
+		_, alias, err := a.route(ctx, ws, call)
 		if err != nil {
 			inferenceFailure(w, err)
 			return
@@ -661,7 +661,7 @@ func (a *api) chatComplete(w http.ResponseWriter, r *http.Request, ws workspace,
 
 // completeOnce is InferenceService.complete plus the call it wraps.
 func (a *api) completeOnce(ctx context.Context, ws workspace, call *chatCall, check func() error, serviceStart time.Time) (object, string, error) {
-	req, alias, err := a.route(ctx, ws, call.req, call.expectedAlias)
+	req, alias, err := a.route(ctx, ws, call)
 	if err != nil {
 		return nil, "", err
 	}
@@ -710,9 +710,13 @@ func (a *api) completeOnce(ctx context.Context, ws workspace, call *chatCall, ch
 		}
 		return nil, "", infErr(502, "The model request did not return a valid response. Usage may be unknown; no automatic retry was made.", code).withID(call.id)
 	}
+	run.serviceStart = serviceStart
 	record, err := run.finish(detached, done, started, nil)
 	if err != nil {
 		return nil, "", err
+	}
+	if call.shadowExpected != "" {
+		return record, run.profile.cfg.Name, nil
 	}
 	model, _ := record["model"].(string)
 	if model == "" {
@@ -923,7 +927,7 @@ func streamErrorName(err error) string {
 
 func (a *api) chatStream(w http.ResponseWriter, r *http.Request, ws workspace, call *chatCall) {
 	ctx := r.Context()
-	req, alias, err := a.route(ctx, ws, call.req, call.expectedAlias)
+	req, alias, err := a.route(ctx, ws, call)
 	if err == nil && call.p.method == "inference_credential" {
 		req, err = a.prepareApplication(ctx, ws, call.p, req)
 	}

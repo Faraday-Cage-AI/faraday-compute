@@ -216,11 +216,25 @@ queue wait (FAR-76). Go serves:
   `GET /v1/inference/requests/{id}` (an application credential reads only its
   own request, as a receipt).
 
-Everything else stays on Python: `GET /v1/models`, model-name CRUD and rollouts,
+- `/v1/inference/aliases` supports listing, creation, detail, events, state,
+  promotion and rollback. Operators can preview and apply releases, inspect
+  status, run shadow checks and review live requests under `/{name}/rollout`.
+  Each approval is single-use. After an interrupted apply, look up the attempt
+  by ID in rollout status before submitting a new proposal.
+- Staged releases require registered HTTP endpoints whose `model_revision`
+  pins the Go checkpoint artifact SHA-256. Both checkpoints must have a current
+  promotion in the budget project, matching training and test datasets, metric,
+  policy, request limits and reserve. Registration is the deployment trust
+  boundary. Go does not attest a remote HTTP server's loaded weights or lease.
+  Shadow checks are explicit paid requests. Ordinary traffic follows stable
+  UUID cohorts at 0%, 10%, 50% and 100%. Advance again to finalize or roll
+  back to the original baseline. Each stage uses fresh observations.
+
+Outside the Go gateway: `GET /v1/models`,
 setups, monitors, readiness and recovery, batches and coalescing. Calls the Go
 operator cannot serve are refused with 501 `python_only` **before anything is
 reserved**: AWS and SageMaker endpoints, managed GPU endpoints, endpoints with a
-trace policy and model names with a release rollout. Route those to Python.
+trace policy. Alias mutations reject these unsupported destinations.
 
 How a hold is kept:
 
@@ -823,7 +837,7 @@ Not ported: synthetic diagnostics, `worker_metrics` and `on_answer` of `evaluate
 (they serve the Python runner), the database-reading half of
 `WorkflowComparisons.get` (only its pure core is here), the Harbor runner, the
 HTTP routes (`/v1/environments/reports/{run_id}/paired-comparison`,
-`/v1/trained-models/.../compare`, `/v1/inference/aliases/{name}/promote`) and the
+`/v1/trained-models/.../compare`) and the
 Python gates that read `result.evaluation.gate_passed`
 (`approved_export`, `checkpoint_sharing`, `managed_serving`, `managed_workflow`,
 `release_gates`). Those still look at the managed-run record, so a Go
