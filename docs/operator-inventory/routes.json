@@ -4316,7 +4316,7 @@
    "docs/studio.md"
   ],
   "decision": "replace",
-  "reason": "Export copies Python portable_runtime.py source and the installed package LICENSE; build it in a Python worker and let Go proxy the zip.",
+  "reason": "Export copies Python portable_runtime.py source and the repository LICENSE. FAR-91 builds the zip in Go from embedded copies of both (backend/cmd/operator/export_assets, checked against the sources by a test); no Python worker.",
   "confidence": "medium",
   "flag": "GET with a write (audit event); no role check, so a viewer can export private corrections and examples. Zip embeds Python runtime source."
  },
