@@ -1233,3 +1233,164 @@ it("checks only the selected AWS names on demand and discards blocked or mismatc
     await expect.element(list).not.toBeInTheDocument();
     expect(requests).toHaveLength(1);
 });
+
+it("matches saved results by run, separates pacing and switches request-cost basis without another call", async () => {
+    const baseline = {
+        ...run.rows[0],
+        model: "Reference",
+        planned_cases: 4,
+        completed_cases: 4,
+        passed: 3,
+        pass_rate: 0.75,
+        p50_ms: 100,
+        p95_ms: 200,
+        warmup_trials: 1,
+        recorded_usd: "0.015",
+        usd_per_correct: "0.005",
+        warmup_usd: "0.003",
+        measured_usd: "0.012",
+        measured_usd_per_correct: "0.004",
+    };
+    const next = {
+        ...baseline,
+        model: "Adapted",
+        endpoint: "shared",
+        passed: 4,
+        pass_rate: 1,
+        p50_ms: 50,
+        p95_ms: 100,
+        recorded_usd: "0.024",
+        usd_per_correct: "0.006",
+        warmup_usd: "0.016",
+        measured_usd: "0.008",
+        measured_usd_per_correct: "0.002",
+    };
+    const group = { ...run, split_size: 4, unique_tasks: 4 };
+    const h = await show({
+        scores: [
+            { ...group, rows: [baseline, next] },
+            {
+                ...group,
+                id: "run-two",
+                rows: [{ ...next, revision: "v2", requests_per_minute: 8 }],
+            },
+            { ...group, id: "skip", rows: [{ ...next, complete: false }] },
+        ],
+    });
+    let reversed = false;
+    const calls: string[] = [];
+    const original = h.route;
+    h.route = async (path, ...args) => {
+        const prefix =
+            "/v1/environments/datasets/" + datasetId + "/benchmarks/";
+        if (!path.startsWith(prefix)) return original!(path, ...args);
+        calls.push(path.slice(prefix.length));
+        const common = {
+            dataset_id: datasetId,
+            comparison_group: "abc",
+            model_requests_made: 0,
+            run_id: "run-one",
+            baseline: "endpoint-1",
+            unique_tasks: 4,
+            trials: 4,
+            warmup_trials_per_model: 1,
+            baseline_requests_per_minute: null,
+            cost_scope: "recorded_model_charges",
+            includes_full_operating_cost: false,
+            provider_verified: false,
+        };
+        const rows = ["run-one", "run-two"].map((candidate_run_id, i) => ({
+            candidate_run_id,
+            candidate: "shared",
+            candidate_requests_per_minute: i ? 8 : null,
+            counts: { regressed: 0, fixed: 1, both_missed: 0, both_passed: 3 },
+            metrics: {
+                pass_rate: { baseline: 0.75, candidate: 1, delta: 0.25 },
+                p50_ms: { baseline: 100, candidate: 50, delta: -50 },
+                p95_ms: { baseline: 200, candidate: 100, delta: -100 },
+                tokens: { baseline: null, candidate: null, delta: null },
+                recorded_usd: {
+                    baseline: "0.015",
+                    candidate: "0.024",
+                    delta: "0.009",
+                },
+                usd_per_correct: {
+                    baseline: "0.005",
+                    candidate: "0.006",
+                    delta: "0.001",
+                },
+                warmup_usd: {
+                    baseline: "0.003",
+                    candidate: "0.016",
+                    delta: "0.013",
+                },
+                measured_usd: {
+                    baseline: "0.012",
+                    candidate: "0.008",
+                    delta: "-0.004",
+                },
+                measured_usd_per_correct: {
+                    baseline: "0.004",
+                    candidate: "0.002",
+                    delta: "-0.002",
+                },
+            },
+        }));
+        if (path.includes("/changes?"))
+            return h.response(200, {
+                ...common,
+                ...rows[1],
+                items: [
+                    {
+                        category: "fixed",
+                        task_id: "repaired",
+                        repetition: 1,
+                        before: "incorrect",
+                        after: "passed",
+                    },
+                ],
+            });
+        return h.response(200, {
+            ...common,
+            rows: reversed ? rows.reverse() : rows,
+        });
+    };
+    await page.getByText("Compare task outcomes").click();
+    const button = page.getByRole("button", {
+        name: "Compare all to baseline",
+    });
+    await button.click();
+    const summary = page.getByRole("region", { name: "Changes from baseline" });
+    await expect.element(summary).toHaveTextContent("+25 pp");
+    await expect.element(summary).toHaveTextContent("+$0.001");
+    await expect.element(summary).toHaveTextContent("Different request limits");
+    await expect
+        .element(summary)
+        .not.toHaveTextContent("Improved on all three");
+    await page
+        .getByRole("combobox", { name: "Request costs" })
+        .selectOptions("measured");
+    await expect.element(summary).toHaveTextContent("−$0.002");
+    expect(summary.getByText(/Improved on all three/).elements()).toHaveLength(
+        1,
+    );
+    expect(calls).toEqual([
+        "baseline?run_id=run-one&baseline=endpoint-1&candidate_run_id=run-one&candidate=shared&candidate_run_id=run-two&candidate=shared",
+    ]);
+    await summary.getByRole("button", { name: /Inspect .*v2/ }).click();
+    await expect
+        .element(page.getByRole("region", { name: "Task changes" }))
+        .toHaveTextContent("1 fixed");
+    expect(calls[1]).toBe(
+        "changes?run_id=run-one&baseline=endpoint-1&candidate_run_id=run-two&candidate=shared",
+    );
+    reversed = true;
+    await button.click();
+    await expect
+        .element(page.getByText(/Couldn’t match the saved tasks/))
+        .toBeVisible();
+    await expect.element(summary).not.toBeInTheDocument();
+    await expect
+        .element(page.getByRole("region", { name: "Task changes" }))
+        .not.toBeInTheDocument();
+});

@@ -12,7 +12,7 @@ from .api_examples import ENVIRONMENT_EXAMPLES
 from .api_schema import json_request
 from .company_example import CompanyExample, company_example, preview
 from .connectors import strict_json
-from .dataset_changes import changes
+from .dataset_changes import changes, compare_saved
 from .dataset_environment import from_dataset
 from .dataset_history import history
 from .environment_checks import ComparisonAdmission
@@ -107,6 +107,23 @@ def environment_router(service: EnvironmentService, comparisons: ComparisonRuns,
             return changes(
                 service, dataset_id, str(run_id), baseline, str(candidate_run_id), candidate
             )
+        except FileNotFoundError:
+            raise HTTPException(404, "Dataset unavailable") from None
+
+    @router.get("/datasets/{dataset_id}/benchmarks/baseline")
+    def dataset_baseline(
+        dataset_id: Digest,
+        run_id: UUID,
+        baseline: Name,
+        candidate_run_id: Annotated[list[UUID], Query(min_length=1, max_length=12)],
+        candidate: Annotated[list[Name], Query(min_length=1, max_length=12)],
+    ):
+        """Compare up to twelve saved scores. Pair candidate run IDs and endpoints in order."""
+        if len(candidate_run_id) != len(candidate):
+            raise HTTPException(422, "Provide a run ID for each candidate.")
+        pairs = [(str(run), name) for run, name in zip(candidate_run_id, candidate, strict=True)]
+        try:
+            return compare_saved(service, dataset_id, str(run_id), baseline, pairs)
         except FileNotFoundError:
             raise HTTPException(404, "Dataset unavailable") from None
 

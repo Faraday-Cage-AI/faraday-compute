@@ -453,6 +453,27 @@ charge is pending, the scored price can still be available. Missing fields
 on older reports do not imply zero cost. Check both prices before choosing
 a model for short runs.
 
+### Compare several models to a baseline
+
+With at least three complete, fixed-prompt scores in the same task set, open
+**Compare task outcomes**, pick a baseline and choose **Compare all to baseline**.
+Larger sets use **Compare to baseline** and show up to twelve alternatives per page.
+Every row compares the same graded trials. **Inspect tasks** opens that exact
+pair, even when two runs reuse an endpoint. Switch **Request costs** to see
+whether warm-ups change the result.
+
+Studio highlights an improvement on all three metrics only when more trials
+pass, the recorded cost per pass falls and measured p95 falls at the same
+request limit. This describes the sample. Check regressions and try a fresh
+held-out set before choosing a model.
+
+For the API, call `GET /v1/environments/datasets/{dataset_id}/benchmarks/baseline`
+with `run_id` and `baseline`. Repeat `candidate_run_id` and `candidate` once per
+choice in matching order. The response returns one `rows` entry per choice,
+with counts and metrics in request order, from one database snapshot. It
+omits individual tasks. If any candidate fails validation, the whole request
+fails. No model calls or new reservations are made.
+
 ## Cover the whole split
 
 In **Compare models**, select up to four endpoints, then select **Use every

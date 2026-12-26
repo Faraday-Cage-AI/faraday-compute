@@ -255,3 +255,95 @@ def test_no_passes_have_no_price_per_correct(comparison, wire, settings):
         assert summary["metrics"]["usd_per_correct"] == dict(
             baseline="0.010000", candidate=None, delta=None
         )
+
+
+def test_baseline_compares_several_saved_results_in_one_read(comparison, wire, settings):
+    service, env, dataset, other = comparison
+    spec = EnvironmentBenchmark(
+        models=["large", "small"], protocol="direct_answer", max_cases=3, warmup_cases=1
+    )
+    first = service.run(env, spec)
+    reference = first["id"]
+    # The second run reuses an endpoint, changes pacing, and misses one task.
+    correct = wire["responder"]
+    task = service.artifacts.tasks(env, "dev")[0]["input"]
+
+    def answer(req):
+        response = correct(req)
+        if req["messages"][0]["content"] == task:
+            response["choices"][0]["message"]["content"] = "private-miss"
+        return response
+
+    wire["responder"] = answer
+    second = service.run(
+        env, spec.model_copy(update={"models": ["small"], "requests_per_minute": {"small": 6000}})
+    )
+    short = service.run(env, spec.model_copy(update={"models": ["small"], "max_cases": 1}))
+    reconcile(service, first)
+    service.inference.set_enabled("large", False)
+    service.inference.set_enabled("small", False)
+    seen = len(wire["requests"])
+    params = dict(run_id=reference, baseline="large")
+    runs = [second["id"], reference]
+    query = dict(**params, candidate_run_id=runs, candidate=["small", "small"])
+    path = url(dataset) + "/baseline"
+
+    async def check_mcp(api, expected):
+        args = dict(
+            **params,
+            dataset_id=dataset,
+            candidates=[{"run_id": run, "endpoint": "small"} for run in runs],
+        )
+        async with stdio(api, settings) as client:
+            result = await tool(client, "compare_results", **args)
+            assert result == {**expected, "compute_target": "default", "workspace_id": "home"}
+            for override in [
+                {"candidate": "small", "candidate_run_id": reference},
+                {"dataset_id": other},
+                {"candidates": args["candidates"] * 2},
+                {"candidates": []},
+                {"candidates": [dict(run_id=reference, endpoint="large")]},
+            ]:
+                await refused(client, "compare_results", **{**args, **override})
+
+    with operator(settings) as api:
+        response = api.get(path, params=query).raise_for_status().json()
+        assert response["model_requests_made"] == 0 and response["warmup_trials_per_model"] == 1
+        assert response["trials"] == response["unique_tasks"] == 3
+        assert response["baseline_requests_per_minute"] is None
+        missed, matched = response["rows"]
+        assert missed["candidate_requests_per_minute"] == 6000
+        assert missed["counts"]["regressed"] == 1
+        assert missed["metrics"]["usd_per_correct"]["delta"] is None
+        assert matched["counts"]["both_passed"] == 3
+        assert matched["metrics"]["measured_usd_per_correct"]["delta"] == "0.000000"
+        assert not any(
+            text in str(response)
+            for text in ("task_id", "items", "private-miss", "Review order", "canary", "base_url")
+        )
+        for row, run in zip(response["rows"], runs, strict=True):
+            pair = (
+                api.get(
+                    url(dataset) + "/changes",
+                    params=dict(**params, candidate_run_id=run, candidate="small"),
+                )
+                .raise_for_status()
+                .json()
+            )
+            assert pair["metrics"] == row["metrics"] and pair["counts"] == row["counts"]
+            assert row["candidate_run_id"] == run
+        assert api.get(url(other) + "/baseline", params=query).status_code == 404
+        for override, code in [
+            ({"candidate": ["small"]}, 422),
+            ({"candidate_run_id": [reference] * 13, "candidate": ["small"] * 13}, 422),
+            ({"candidate": ["small", "invalid/name"]}, 422),
+            ({"candidate_run_id": [reference, reference]}, 409),
+            ({"candidate": ["small", "large"]}, 409),
+            ({"candidate_run_id": [short["id"], reference]}, 409),
+        ]:
+            assert api.get(path, params={**query, **override}).status_code == code
+        asyncio.run(check_mcp(api, response))
+        reconcile(service, second)
+        updated = api.get(path, params=query).raise_for_status().json()["rows"][0]
+        assert updated["metrics"]["usd_per_correct"]["delta"] == "0.010000"
+    assert len(wire["requests"]) == seen

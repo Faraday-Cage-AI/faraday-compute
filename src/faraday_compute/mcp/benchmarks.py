@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 from typing import ClassVar, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 from pydantic import Field, StrictBool, TypeAdapter, model_validator
@@ -45,11 +45,21 @@ class History(Page):
     )
 
 
+class SavedCandidate(training.Run):
+    endpoint: Name
+
+
 class Compare(training.Run):
     baseline: Name
     dataset_id: Digest | None = None
     candidate_run_id: UUID | None = None
     candidate: Name | None = None
+    candidates: list[SavedCandidate] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=12,
+        description="For a summary, use run_id and endpoint pairs from one comparison group.",
+    )
 
 
 def destination(config):
@@ -273,6 +283,61 @@ async def benchmark_status(op, args):
     }
 
 
+def _pair_metrics(result):
+    return {
+        name: fields(values, "baseline candidate delta")
+        for name, values in fields(
+            result["metrics"],
+            "pass_rate p50_ms p95_ms tokens recorded_usd usd_per_correct "
+            "warmup_usd measured_usd measured_usd_per_correct",
+        ).items()
+    }
+
+
+async def _compare_candidates(op, args):
+    if not args.dataset_id or args.candidate_run_id or args.candidate:
+        raise Problem("Provide dataset_id and candidates instead of a single candidate.")
+    pairs = [(str(c.run_id), c.endpoint) for c in args.candidates]
+    reference = str(args.run_id), args.baseline
+    if reference in pairs or len(set(pairs)) != len(pairs):
+        raise Problem("Choose distinct saved results.")
+    params = [("run_id", reference[0]), ("baseline", reference[1])]
+    for run, name in pairs:
+        params.extend([("candidate_run_id", run), ("candidate", name)])
+    result = await op.request(
+        f"environments/datasets/{args.dataset_id}/benchmarks/baseline?{urlencode(params)}"
+    )
+    rows = result.get("rows")
+    if (
+        result.get("dataset_id") != args.dataset_id
+        or (result.get("run_id"), result.get("baseline")) != reference
+        or not result.get("comparison_group")
+        or result.get("model_requests_made") != 0
+        or result.get("cost_scope") != "recorded_model_charges"
+        or result.get("includes_full_operating_cost") is not False
+        or result.get("provider_verified") is not False
+        or not isinstance(rows, list)
+        or [(r.get("candidate_run_id"), r.get("candidate")) for r in rows] != pairs
+    ):
+        raise Problem("Check the selected runs in Studio.")
+    return {
+        **fields(
+            result,
+            "dataset_id run_id baseline comparison_group trials unique_tasks model_requests_made "
+            "warmup_trials_per_model cost_scope baseline_requests_per_minute "
+            "includes_full_operating_cost provider_verified",
+        ),
+        "rows": [
+            {
+                **fields(row, "candidate_run_id candidate candidate_requests_per_minute"),
+                "metrics": _pair_metrics(row),
+                "counts": fields(row["counts"], "both_passed both_missed fixed regressed"),
+            }
+            for row in rows
+        ],
+    }
+
+
 async def compare_results(op, args):
     """Read paired differences within one run. For task outcomes and measured changes,
     also supply dataset_id, candidate_run_id and candidate from list_runs. Compare matching
@@ -280,8 +345,12 @@ async def compare_results(op, args):
     unknown. Latency includes waits for configured request limits. Charges cover recorded
     model requests only. For warm-up runs, usd_per_correct includes warm-up charges.
     Use measured_usd_per_correct for scored requests alone. A missing split is unknown.
-    Neither figure isolates GPU startup. No prompts, answers or model calls.
+    For up to 12 scores against one baseline use dataset_id and candidates instead of
+    candidate_run_id and candidate. Results follow input order with no task IDs. Compare
+    p95 only at equal request limits. No GPU startup isolation, prompts, answers or model calls.
     """
+    if args.candidates is not None:
+        return await _compare_candidates(op, args)
     if any((args.dataset_id, args.candidate_run_id, args.candidate)):
         if not all((args.dataset_id, args.candidate_run_id, args.candidate)):
             raise Problem("Provide dataset_id, candidate_run_id and candidate together.")
@@ -291,7 +360,8 @@ async def compare_results(op, args):
             f"&candidate_run_id={args.candidate_run_id}&candidate={args.candidate}"
         )
         if result.get("model_requests_made") != 0 or any(
-            result.get(k) != v for k, v in args.model_dump(mode="json").items()
+            result.get(k) != v
+            for k, v in args.model_dump(mode="json", exclude={"candidates"}).items()
         ):
             raise Problem("Check the selected runs in Studio.")
         comparison = fields(
@@ -309,14 +379,7 @@ async def compare_results(op, args):
                     "includes_full_operating_cost provider_verified",
                 )
             )
-            comparison["metrics"] = {
-                name: fields(values, "baseline candidate delta")
-                for name, values in fields(
-                    result["metrics"],
-                    "pass_rate p50_ms p95_ms tokens recorded_usd usd_per_correct "
-                    "warmup_usd measured_usd measured_usd_per_correct",
-                ).items()
-            }
+            comparison["metrics"] = _pair_metrics(result)
         return {
             **comparison,
             "items": [

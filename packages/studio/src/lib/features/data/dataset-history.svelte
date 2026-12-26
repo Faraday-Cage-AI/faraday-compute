@@ -340,7 +340,7 @@
                     </Table.Body>
                 </Table.Root>
                 {#key group}
-                    <DatasetChanges {dataset} runs={group} />
+                    <DatasetChanges {dataset} {basis} runs={group} />
                 {/key}
             </div>
         {/each}

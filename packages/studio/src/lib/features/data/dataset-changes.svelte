@@ -1,6 +1,7 @@
 <script lang="ts">
     import { modelLabels } from "#lib/features/inference/model-labels.ts";
     import { onDestroy } from "svelte";
+    import { SvelteURLSearchParams } from "svelte/reactivity";
     import ArrowLeftRight from "@lucide/svelte/icons/arrow-left-right";
     import { Button } from "#lib/components/ui/button/index.js";
     import * as NativeSelect from "#lib/components/ui/native-select/index.js";
@@ -8,14 +9,25 @@
     import { useStudio } from "#lib/state/context.ts";
     import DatasetTaskList from "./dataset-task-list.svelte";
     import DatasetMetrics from "./dataset-metrics.svelte";
+    import DatasetBaseline from "./dataset-baseline.svelte";
+    import {
+        pageSize,
+        matchesSummary,
+        type Summary,
+    } from "./dataset-baseline.ts";
     import {
         displayRevision,
         validMetrics,
+        type CostBasis,
         type DatasetRun,
         type MatchedMetrics,
     } from "./dataset-history.ts";
 
-    let { dataset, runs }: { dataset: string; runs: DatasetRun[] } = $props();
+    let {
+        dataset,
+        runs,
+        basis,
+    }: { dataset: string; runs: DatasetRun[]; basis: CostBasis } = $props();
     const studio = useStudio();
     const epoch = studio.epoch;
     // Keep the endpoint as the exact comparison key even when display names load later.
@@ -29,7 +41,7 @@
                       .map((row) => ({
                           run: run.id,
                           endpoint: row.endpoint,
-                          warmups: row.warmup_trials,
+                          row,
                           label: [
                               modelLabel(row.model || row.endpoint),
                               row.revision && displayRevision(row.revision),
@@ -77,12 +89,16 @@
     let before = $state(0);
     let after = $state(1);
     let result = $state.raw<Evidence | null>(null);
+    let summary = $state.raw<Summary | null>(null);
+    let offset = $state(0);
+    const others = $derived(choices.filter((_, index) => index !== before));
     let error = $state(false);
     let loading = $state(false);
     let version = 0;
     function reset() {
         version++;
         result = null;
+        summary = null;
         loading = error = false;
     }
     onDestroy(() => {
@@ -92,10 +108,14 @@
         [before, after] = [after, before];
         reset();
     }
-    async function compare() {
+    function inspect(choice: (typeof choices)[number]) {
+        after = choices.indexOf(choice);
+        void compare();
+    }
+    async function compare(start?: number) {
         if (
             loading ||
-            before === after ||
+            (start === undefined && before === after) ||
             !studio.connected ||
             studio.epoch !== epoch
         )
@@ -114,11 +134,40 @@
             version === seq && studio.connected && studio.epoch === epoch;
         loading = true;
         try {
-            const response = await studio.api<Evidence>(
+            const path =
                 "/v1/environments/datasets/" +
-                    encodeURIComponent(dataset) +
-                    "/benchmarks/changes?" +
-                    new URLSearchParams(query),
+                encodeURIComponent(dataset) +
+                "/benchmarks/";
+            if (start !== undefined) {
+                const page = others.slice(start, start + pageSize);
+                const params = new SvelteURLSearchParams({
+                    run_id: left.run,
+                    baseline: left.endpoint,
+                });
+                for (const choice of page) {
+                    params.append("candidate_run_id", choice.run);
+                    params.append("candidate", choice.endpoint);
+                }
+                const data = await studio.api<Summary>(
+                    path + "baseline?" + params,
+                );
+                if (!current()) return;
+                if (
+                    !matchesSummary(
+                        data,
+                        dataset,
+                        runs[0].comparison_group,
+                        left,
+                        page,
+                    )
+                )
+                    throw new Error();
+                offset = start;
+                summary = data;
+                return;
+            }
+            const response = await studio.api<Evidence>(
+                path + "changes?" + new URLSearchParams(query),
             );
             if (!current()) return;
             if (
@@ -132,10 +181,11 @@
                 (response.metrics !== undefined &&
                     (response.cost_scope !== "recorded_model_charges" ||
                         (response.metrics?.measured_usd !== undefined &&
-                            (!Number.isSafeInteger(left.warmups) ||
-                                left.warmups <= 0 ||
-                                left.warmups !== right.warmups ||
-                                left.warmups !==
+                            (!Number.isSafeInteger(left.row.warmup_trials) ||
+                                left.row.warmup_trials <= 0 ||
+                                left.row.warmup_trials !==
+                                    right.row.warmup_trials ||
+                                left.row.warmup_trials !==
                                     response.warmup_trials_per_model)) ||
                         !validMetrics(
                             response.metrics,
@@ -210,10 +260,22 @@
                     size="sm"
                     variant="outline"
                     disabled={loading || before === after}
-                    onclick={compare}
+                    onclick={() => compare()}
                 >
                     {loading ? "Comparing…" : "Show changes"}
                 </Button>
+                {#if choices.length > 2}
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={loading}
+                        onclick={() => compare(0)}
+                    >
+                        {others.length <= pageSize
+                            ? "Compare all to baseline"
+                            : "Compare to baseline"}
+                    </Button>
+                {/if}
                 {before === after
                     ? "Pick two different results."
                     : "Saved results only. No model calls."}
@@ -221,8 +283,17 @@
             {#if error}
                 <p role="alert">
                     Couldn’t match the saved tasks. Refresh results and choose
-                    two complete scores.
+                    complete scores.
                 </p>
+            {:else if summary}
+                <DatasetBaseline
+                    {summary}
+                    {others}
+                    {offset}
+                    {basis}
+                    {inspect}
+                    {compare}
+                />
             {:else if result}
                 <section
                     aria-label="Task changes"
