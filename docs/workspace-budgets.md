@@ -107,6 +107,22 @@ rows marked **Review in the Go operator**, use that operator to verify the
 job and final charge. These rows count toward the balance and never enter
 the AWS billing command in Studio.
 
+For a canceled SageMaker job, choose **Check AWS billing**. **Stopped before
+dispatch** applies to one stage only. Expand **Review this reservation** to
+copy a [read-only operator command](managed-runs.md#review-a-canceled-stage).
+A training job can leave an unused serving reservation even if AWS accepted
+the training job. **No training meter saved** means the job was observed but
+its billable time is missing. Open the run and select **Verify AWS training usage**.
+Studio may report time pending without a price. Both holds stay in place.
+
+Admins can request the same details with `review_stops=true` on
+`GET /v1/workspace-budget/aws-billing` or on MCP `list_compute_holds` with
+`aws_billing=true`. Select one profile or group by profile. The optional
+`receipt_check` field is never a billing query entry. On MCP, call
+`training_status` with the run ID and `verify_aws_usage=true` for the AWS
+check. A `stopped_pending` result gives `pending_ms` only. It never supplies
+a charge, GPU or billable duration.
+
 A reservation is the amount held toward a limit. Neither a finished run nor a meter reading
 establishes the final provider charge.
 

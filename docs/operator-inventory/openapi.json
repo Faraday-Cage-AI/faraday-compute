@@ -7746,6 +7746,47 @@
     "title": "PairLimit",
     "type": "object"
    },
+   "PendingStop": {
+    "additionalProperties": false,
+    "description": "Exact wait time only. A missing meter never means zero billable time.",
+    "properties": {
+     "checked_at": {
+      "format": "date-time",
+      "title": "Checked At",
+      "type": "string"
+     },
+     "pending_ms": {
+      "maximum": 9007199254740991.0,
+      "minimum": 0.0,
+      "title": "Pending Ms",
+      "type": "integer"
+     },
+     "revision": {
+      "minimum": 1.0,
+      "title": "Revision",
+      "type": "integer"
+     },
+     "run_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Run Id",
+      "type": "string"
+     },
+     "status": {
+      "const": "stopped_pending",
+      "title": "Status",
+      "type": "string"
+     }
+    },
+    "required": [
+     "revision",
+     "run_id",
+     "pending_ms",
+     "checked_at",
+     "status"
+    ],
+    "title": "PendingStop",
+    "type": "object"
+   },
    "PlacementAttempt": {
     "additionalProperties": false,
     "description": "An earlier placement with no completed requests and no associated score.",
@@ -14934,6 +14975,21 @@
       "pattern": "^[a-z][a-z0-9-]{0,62}$",
       "title": "Project",
       "type": "string"
+     },
+     "receipt_check": {
+      "anyOf": [
+       {
+        "enum": [
+         "before_dispatch",
+         "missing_training_meter"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Receipt Check"
      },
      "run_id": {
       "pattern": "^[0-9a-f]{32}$",
@@ -27462,7 +27518,15 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/TrainingMeter"
+         "anyOf": [
+          {
+           "$ref": "#/components/schemas/TrainingMeter"
+          },
+          {
+           "$ref": "#/components/schemas/PendingStop"
+          }
+         ],
+         "title": "Response Training Meter V1 Managed Runs  Identifier  Training Meter Verify Post"
         }
        }
       },
@@ -31983,6 +32047,18 @@
        "minimum": 1,
        "title": "Limit",
        "type": "integer"
+      }
+     },
+     {
+      "description": "Distinguish unstarted stages from missing usage. No writes.",
+      "in": "query",
+      "name": "review_stops",
+      "required": false,
+      "schema": {
+       "default": false,
+       "description": "Distinguish unstarted stages from missing usage. No writes.",
+       "title": "Review Stops",
+       "type": "boolean"
       }
      },
      {

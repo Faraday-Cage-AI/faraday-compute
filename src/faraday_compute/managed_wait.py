@@ -1,6 +1,17 @@
 """A bounded provider wait, never an instruction to replay uncertain work."""
 
+from dataclasses import dataclass
+
 from .store import Conflict
+
+
+@dataclass(frozen=True)
+class StoppedTraining:
+    """Cleanup completed and the provider supplied a positive final training meter."""
+
+    status: str
+    instance: str
+    seconds: int
 
 
 class PlacementMismatch(Conflict):

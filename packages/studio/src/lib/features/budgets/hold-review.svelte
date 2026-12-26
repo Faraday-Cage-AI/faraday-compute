@@ -3,6 +3,7 @@
     import { SvelteURLSearchParams } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
     import AwsChargeCommands from "#lib/features/budgets/aws-charge-commands.svelte";
+    import { copyText } from "#lib/features/developer/clipboard.ts";
     import { openInferenceRequest } from "#lib/features/inference/open.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { budgetMoney, timestamp } from "#lib/format/index.ts";
@@ -12,6 +13,7 @@
     import {
         awsBillingEntries,
         billingGroups,
+        cancellationPreview,
         holdPageSize,
         billingLabels,
         label,
@@ -77,6 +79,18 @@
         section.scrollIntoView({ block: "start" });
     });
 
+    async function copyPreview(command: string) {
+        try {
+            await copyText(
+                studio,
+                command,
+                "Cancellation review command copied",
+            );
+        } catch {
+            studio.notify("Select the command below to copy it.");
+        }
+    }
+
     function filter(next: string) {
         status = next;
         cursors = [0];
@@ -103,6 +117,7 @@
         const params = new SvelteURLSearchParams({
             after: String(after),
             limit: String(holdPageSize(review, selected)),
+            ...(review ? { review_stops: "true" } : {}),
             ...(review && !selected ? { group_by_profile: "true" } : {}),
             ...(selected ? { profile: selected } : {}),
             ...(name ? { project: name } : {}),
@@ -195,7 +210,13 @@
                     {/if}
                     {#if billing && "run_id" in item && item.billing_status}
                         <p class="text-xs font-medium">
-                            {billingLabels[item.billing_status]}
+                            {#if item.receipt_check === "before_dispatch"}
+                                Stopped before dispatch
+                            {:else if item.receipt_check === "missing_training_meter"}
+                                No training meter saved
+                            {:else}
+                                {billingLabels[item.billing_status]}
+                            {/if}
                         </p>
                     {/if}
                     {#if "review_required" in item && item.review_required}<p
@@ -204,6 +225,37 @@
                             Over reserve
                         </p>{/if}
                 </div>
+                {#if billing && !disabled && "run_id" in item && item.receipt_check}
+                    {@const command = cancellationPreview(item)}
+                    {#if command}
+                        <details
+                            class="min-w-0 basis-full rounded-md bg-muted px-3 py-2 text-xs"
+                        >
+                            <summary class="cursor-pointer font-medium">
+                                Review this reservation
+                            </summary>
+                            <p class="my-2 text-muted-foreground">
+                                Run this on the operator host. The hold stays
+                                until an operator verifies the provider records.
+                            </p>
+                            <code class="mb-2 block break-all select-all">
+                                {command}
+                            </code>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                onclick={() => copyPreview(command)}
+                            >
+                                Copy cancellation review
+                            </Button>
+                        </details>
+                    {:else}
+                        <p class="basis-full text-xs text-muted-foreground">
+                            Open the run and select “Verify AWS training usage”
+                            to check the job. Its charge is still unknown.
+                        </p>
+                    {/if}
+                {/if}
             </li>
         {:else}
             <li class="py-2 text-muted-foreground">
@@ -373,8 +425,13 @@
                                 report.items,
                             )}
                             <p role="status">
-                                {entries.length} of {report.items.length} stages on
-                                this page eligible · {budgetMoney(held)} reserved
+                                {#if entries.length}
+                                    {entries.length} of {report.items.length} stages
+                                    on this page eligible · {budgetMoney(held)} reserved
+                                {:else if report.items.length}
+                                    No stages on this page are ready for an AWS
+                                    query. Holds remain in place.
+                                {/if}
                             </p>
                             {#if entries.length}
                                 <AwsChargeCommands {entries} />
@@ -384,21 +441,27 @@
                 {/if}
                 {#if billing && !profile && !disabled && report.items.length}
                     {@const groups = billingGroups(report)}
+                    {@const eligible = groups.reduce(
+                        (n, g) => n + g.entries.length,
+                        0,
+                    )}
                     <div class="grid min-w-0 gap-2">
                         <p role="status" class="text-sm">
-                            <strong class="font-medium tabular-nums">
-                                {groups.reduce(
-                                    (n, g) => n + g.entries.length,
-                                    0,
-                                )} of
-                                {report.items.length} stages on this page eligible
-                            </strong>
-                            · {budgetMoney(
-                                groups.reduce((n, g) => n + g.held, 0),
-                            )} reserved.
-                            <span class="text-muted-foreground">
-                                Review each profile separately.
-                            </span>
+                            {#if eligible}
+                                <strong class="font-medium tabular-nums">
+                                    {eligible} of
+                                    {report.items.length} stages on this page eligible
+                                </strong>
+                                · {budgetMoney(
+                                    groups.reduce((n, g) => n + g.held, 0),
+                                )} reserved.
+                                <span class="text-muted-foreground">
+                                    Review each profile separately.
+                                </span>
+                            {:else}
+                                No stages on this page are ready for an AWS
+                                query. Holds remain in place.
+                            {/if}
                         </p>
                         {#each groups as group (group.profile)}
                             <details
@@ -421,7 +484,7 @@
                                             .length} eligible
                                         {#if group.entries.length}
                                             · {budgetMoney(group.held)} reserved
-                                        {:else if group.rows.every((r) => r.billing_status === group.rows[0].billing_status)}
+                                        {:else if group.rows.every((r) => !r.receipt_check && r.billing_status === group.rows[0].billing_status)}
                                             · {billingLabels[
                                                 group.rows[0].billing_status!
                                             ]}

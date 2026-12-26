@@ -19,7 +19,13 @@ from .managed_sagemaker_contracts import (
 )
 from .managed_sagemaker_models import L4_TYPES
 from .managed_sagemaker_storage import SageMakerStorage
-from .managed_wait import PlacementMismatch, ProviderWait, QuotaWait, ShutdownGuardLost
+from .managed_wait import (
+    PlacementMismatch,
+    ProviderWait,
+    QuotaWait,
+    ShutdownGuardLost,
+    StoppedTraining,
+)
 from .source_data import encode, sha
 from .store import Conflict
 
@@ -83,6 +89,38 @@ def contains(actual, expected):
             and all(contains(a, b) for a, b in zip(actual, expected, strict=True))
         )
     return actual == expected
+
+
+def final_training_usage(job, allowed):
+    """Only a verified, single-instance on-demand job can supply billable time."""
+    resource = job.get("ResourceConfig", {})
+    instance = resource.get("SelectedInstanceType")
+    seconds = job.get("BillableTimeInSeconds")
+    status = job.get("TrainingJobStatus")
+    if (
+        status not in ("Completed", "Stopped", "Failed")
+        or job.get("SecondaryStatus") != status
+        or job.get("EnableNetworkIsolation") is not True
+        or job.get("EnableManagedSpotTraining") is not False
+        or job.get("WarmPoolStatus") is not None
+        or resource.get("KeepAlivePeriodInSeconds")
+        or resource.get("TrainingPlanArn")
+        or type(resource.get("SelectedInstanceCount")) is not int
+        or resource["SelectedInstanceCount"] != 1
+        or type(resource.get("InstanceCount")) is not int
+        or resource["InstanceCount"] != 1
+        or instance not in allowed
+        or instance
+        not in [
+            choice.get("InstanceType")
+            for choice in resource.get("InstancePreferences", [])
+            if isinstance(choice, dict)
+        ]
+        or type(seconds) is not int
+        or seconds < 1
+    ):
+        return None
+    return StoppedTraining(status, instance, seconds)
 
 
 class SageMakerBackend:
@@ -536,6 +574,12 @@ class SageMakerBackend:
                 warm = current.get("WarmPoolStatus")
                 keep = current["ResourceConfig"].get("KeepAlivePeriodInSeconds", 0)
                 if warm is None:
+                    # Keep the terminal Describe result even when the user stopped
+                    # during allocation. Never derive seconds from elapsed time.
+                    if not keep and receipt.get("uid") and not receipt.get("uncertain"):
+                        usage = final_training_usage(current, self.aws.instance_types)
+                        if usage is not None:
+                            return usage
                     return keep == 0
                 if warm.get("Status") == "Terminated":
                     return True

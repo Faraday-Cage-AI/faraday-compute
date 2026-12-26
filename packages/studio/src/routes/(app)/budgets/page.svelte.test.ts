@@ -1240,6 +1240,60 @@ async function openBilling() {
     return filter;
 }
 
+it("separates a stopped stage from the AWS bill on mobile and copies only the preview", async () => {
+    await page.viewport(320, 840);
+    const { h, items } = billingReview();
+    Object.assign(items[0], {
+        billing_status: "check_receipt",
+        receipt_check: "missing_training_meter",
+    });
+    Object.assign(items[2], {
+        kind: "evaluation",
+        receipt_check: "before_dispatch",
+    });
+    const filter = await openBilling();
+    await expect
+        .element(page.getByText("Stopped before dispatch"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText("No training meter saved"))
+        .toBeVisible();
+    await expect
+        .element(page.getByText(/1 of 3 stages/))
+        .toHaveTextContent("$2.00 reserved");
+    await page.getByText("Review this reservation").click();
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText: clipboard } });
+    await button("Copy cancellation review").click();
+    expect(clipboard).toHaveBeenCalledWith(
+        "faraday managed review-cancellation " + "c".repeat(32) + " serving",
+    );
+    expect(h.calls.some((c) => c.path.includes("review_stops=true"))).toBe(
+        true,
+    );
+    expect(
+        h.calls.every((c) => !c.options.method || c.options.method === "GET"),
+    ).toBe(true);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+    await filter.selectOptions("");
+    await expect
+        .element(button("Copy cancellation review"))
+        .not.toBeInTheDocument();
+});
+
+it("refuses ambiguous cancellation and billing instructions", async () => {
+    const { items } = billingReview();
+    Object.assign(items[0], { receipt_check: "before_dispatch" });
+    await openBilling();
+    await expect
+        .element(button("Copy billing command"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(button("Copy cancellation review"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Refresh balances")).toBeVisible();
+});
+
 it("copies only eligible AWS stages on the current profile, mapping evaluation to serving", async () => {
     await page.viewport(320, 840);
     const { h } = billingReview();

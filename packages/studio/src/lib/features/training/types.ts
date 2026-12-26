@@ -236,6 +236,7 @@ export interface ManagedProgress {
     /** Unix seconds. */
     lease_expires_at?: number;
     provider_status?: string;
+    check_interrupted_training?: boolean;
     capacity_retry?:
         | { run_id: string }
         | { blocked: "expired" | "budget" | "stopped" | "review" };

@@ -20,6 +20,7 @@ type Run = Reservation & {
     created_at: string;
     operator?: "go";
     billing_status?: keyof typeof billingLabels;
+    receipt_check?: "before_dispatch" | "missing_training_meter";
 };
 type Request = Reservation & {
     request_id: string;
@@ -49,6 +50,19 @@ export const billingLabels = {
 
 function entry(row: Run) {
     return row.run_id + (row.kind === "training" ? ":training" : ":serving");
+}
+
+export function cancellationPreview(row: Run) {
+    if (
+        row.receipt_check !== "before_dispatch" ||
+        row.status !== "needs_evidence" ||
+        row.billing_status !== "check_receipt" ||
+        row.operator ||
+        !/^[a-f0-9]{32}$/.test(row.run_id)
+    )
+        return null;
+    const stage = row.kind === "training" ? "training" : "serving";
+    return `faraday managed review-cancellation ${row.run_id} ${stage}`;
 }
 
 export function holdPageSize(billing: boolean, profile: string) {
@@ -198,6 +212,15 @@ export function validateReport(
                     profiles.get(row.run_id) !== row.profile) ||
                 typeof row.billing_status !== "string" ||
                 !Object.hasOwn(billingLabels, row.billing_status) ||
+                (row.receipt_check !== undefined &&
+                    (row.operator !== undefined ||
+                        row.billing_status !== "check_receipt" ||
+                        (row.receipt_check !== "before_dispatch" &&
+                            !(
+                                row.receipt_check ===
+                                    "missing_training_meter" &&
+                                row.kind === "training"
+                            )))) ||
                 (row.operator === "go" &&
                     !["pending", "check_receipt"].includes(
                         row.billing_status,

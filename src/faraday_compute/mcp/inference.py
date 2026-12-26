@@ -226,6 +226,7 @@ async def list_request_holds(op, args):
 class ComputeHolds(compute_holds.Query):
     aws_billing: StrictBool = False
     group_by_profile: StrictBool = False
+    review_stops: StrictBool = False
 
 
 async def list_compute_holds(op, args):
@@ -238,6 +239,10 @@ async def list_compute_holds(op, args):
     group_by_profile=true to include earlier profiles. Use one billing_groups entry
     at a time. Each billing_holds list covers only eligible stages on this page.
     Never combine profiles. Use faraday managed aws-billing-batch for two or more.
+    Add review_stops=true with aws_billing=true to check canceled stages. For
+    receipt_check=before_dispatch, the operator can preview faraday managed
+    review-cancellation RUN_ID STAGE (use serving for evaluation). Missing training
+    meters require provider review. Neither signal proves a zero charge.
     An operator can preview final charges with faraday managed settle-aws. Keep payer
     files and approval on that host. MCP cannot settle charges.
     On older Studio versions, request the current profile without status or after.
@@ -246,8 +251,10 @@ async def list_compute_holds(op, args):
     This checks local records only. No provider calls, charges or balance changes.
     """
     filters = compute_holds.Query.model_validate(
-        args.model_dump(exclude={"aws_billing", "group_by_profile"})
+        args.model_dump(exclude={"aws_billing", "group_by_profile", "review_stops"})
     )
+    if args.review_stops and not args.aws_billing:
+        raise Problem("Use aws_billing=true to review stopped stages.")
     if args.group_by_profile and (not args.aws_billing or args.profile):
         raise Problem("For a grouped review use aws_billing=true and omit profile.")
     if args.aws_billing and not (args.profile or args.group_by_profile):
@@ -255,15 +262,24 @@ async def list_compute_holds(op, args):
     try:
         if not args.aws_billing:
             return await _holds(op, filters, "compute", compute_holds.Page)
-        return await _holds(op, filters, "compute", managed_billing_batch.Page, route="aws-billing")
+        return await _holds(
+            op,
+            filters,
+            "compute",
+            managed_billing_batch.Page,
+            route="aws-billing",
+            review_stops=args.review_stops,
+        )
     except MissingHoldRoute:
         if args.group_by_profile:
             raise Problem("Grouped review unavailable. Inspect one profile at a time.") from None
         return await inspect_finished(op, filters)
 
 
-async def _holds(op, args, kind, schema, *, route=None):
+async def _holds(op, args, kind, schema, *, route=None, review_stops=False):
     params = args.model_dump(exclude_none=True)
+    if review_stops:
+        params["review_stops"] = "true"
     if route == "aws-billing" and args.profile is None:
         params["group_by_profile"] = "true"
     query = urlencode(params)

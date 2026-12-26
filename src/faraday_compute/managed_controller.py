@@ -26,7 +26,13 @@ from .managed_serving import (
     require_base_worker,
 )
 from .managed_store import MAX_CREATE_REJECTIONS, TERMINAL
-from .managed_wait import PlacementMismatch, ProviderWait, QuotaWait, ShutdownGuardLost
+from .managed_wait import (
+    PlacementMismatch,
+    ProviderWait,
+    QuotaWait,
+    ShutdownGuardLost,
+    StoppedTraining,
+)
 from .managed_workflow import harness
 from .source_data import encode, sha
 from .store import Conflict, now
@@ -208,7 +214,7 @@ class ManagedController:
             db.execute("BEGIN IMMEDIATE")
             return self.journal.save(db, self.journal.get(identifier, db), **changes)
 
-    def finish_cleanup(self, identifier):
+    def finish_cleanup(self, identifier, *, training_usage=None):
         with self.store.connection() as db:
             db.execute("BEGIN IMMEDIATE")
             current = self.journal.get(identifier, db)
@@ -224,9 +230,14 @@ class ManagedController:
             ):
                 SavedServing(self.runs).finish_capacity_failure(db, current)
             else:
-                self.journal.save(
-                    db, current, phase=result["final_phase"], result={"cleanup_complete": True}
-                )
+                final = {"cleanup_complete": True}
+                if training_usage and "training_usage" not in result:
+                    final["training_usage"] = {
+                        "instance": training_usage.instance,
+                        "seconds": training_usage.seconds,
+                    }
+                    final["training_meter_status"] = training_usage.status
+                self.journal.save(db, current, phase=result["final_phase"], result=final)
 
     def stopping(self, identifier, reason, final="failed", *, if_idle=False, endpoint_failed=False):
         with self.store.connection() as db:
@@ -317,9 +328,10 @@ class ManagedController:
             if run["phase"] == "attention":
                 return
             if run["phase"] == "stopping":
-                if self.cleanup(run):
+                observed = {}
+                if self.cleanup(run, observed=observed):
                     self.capture_metrics(run)
-                    self.finish_cleanup(identifier)
+                    self.finish_cleanup(identifier, **observed)
                 return
             link = run.get("serving_from", {})
             if "prewarm_at" in link and run["phase"] in {"queued", "staging", "candidate"}:
@@ -660,7 +672,7 @@ class ManagedController:
         with self.store.connection() as db:
             return self.journal.operation(db, run["id"], f"{role}/{kind}")
 
-    def cleanup(self, run, roles=("candidate", "training")):
+    def cleanup(self, run, roles=("candidate", "training"), *, observed=None):
         for role in roles:
             # Delete/confirm jobs first, then their private service and credentials.
             for contract in reversed(run["result"].get(f"{role}_operations", [])):
@@ -690,8 +702,19 @@ class ManagedController:
                         and receipt.get("uncertain")
                     ):
                         continue
-                if receipt and not self.backend.remove(run["id"], role, receipt):
+                if not receipt:
+                    continue
+                removed = self.backend.remove(run["id"], role, receipt)
+                if not removed:
                     return False
+                if (
+                    observed is not None
+                    and isinstance(removed, StoppedTraining)
+                    and role == "training"
+                    and operation["state"] == "observed"
+                    and operation["receipt"] == receipt
+                ):
+                    observed["training_usage"] = removed
         return True
 
     def prepare_candidate(self, run):
