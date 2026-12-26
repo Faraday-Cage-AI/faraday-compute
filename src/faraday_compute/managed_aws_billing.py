@@ -91,23 +91,40 @@ def _scopes(settings, identifier, stage):
         return tuple(_stage(journal, db, run, profile, part) for part in stages)
 
 
+def _job(stage):
+    return "training/Job" if stage == "training" else "candidate/Job"
+
+
 def _stage(journal, db, run, profile, stage):
+    identifier = run["id"]
+    hold = db.execute(
+        "SELECT * FROM managed_compute_holds WHERE run_id=? AND stage=?", (identifier, stage)
+    ).fetchone()
+    op = journal.operation(db, identifier, _job(stage))
+    return _receipt_scope(run, profile, stage, hold, op)
+
+
+def _receipt_scope(run, profile, stage, hold, op):
     identifier = run["id"]
     owner = profile.customer_cloud.summary() if profile.customer_cloud else None
     if run.get("customer_compute") != owner:
         raise Conflict("AWS billing hold belongs to another compute account")
-    hold = db.execute(
-        "SELECT * FROM managed_compute_holds WHERE run_id=? AND stage=?", (identifier, stage)
-    ).fetchone()
     if not hold or not hold["held_micro"]:
         raise Conflict(f"No outstanding hold for {stage}")
     check_hold(hold)
+    if hold["run_id"] != identifier or hold["stage"] != stage:
+        raise Conflict("Unexpected compute hold")
     result = run["result"]
-    role = "training" if stage == "training" else "candidate"
-    op = journal.operation(db, identifier, f"{role}/Job")
-    if profile.compute.backend != "aws-sagemaker" or not op or op["state"] != "observed":
+    if (
+        profile.compute.backend != "aws-sagemaker"
+        or not op
+        or op["state"] != "observed"
+        or op["run_id"] != identifier
+        or op["name"] != _job(stage)
+    ):
         raise Conflict("No observed SageMaker resource for this hold")
     aws = profile.compute.aws
+    role = op["name"].removesuffix("/Job")
     arn = _resource(aws, run, role, op)
     usage = result.get(stage + "_usage") or {}
     instance = usage.get("instance")

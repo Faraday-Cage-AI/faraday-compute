@@ -24,6 +24,8 @@ from typer.testing import CliRunner
 from faraday_compute import managed_billing_batch as batch
 from faraday_compute.api import create_app
 from faraday_compute.cli import app
+from faraday_compute.db import Connection
+from faraday_compute.managed_store import ManagedStore
 from faraday_compute.source_data import encode, sha
 from faraday_compute.store import Conflict
 
@@ -155,6 +157,70 @@ def test_closed_days_and_paged_eligibility_in_the_api_and_mcp(three_checkpoints,
     with operator(runs.settings) as api:
         asyncio.run(exercise(api))
     assert before == runs.list() and not cloud.calls
+
+
+def test_review_reads_only_this_page_in_constant_queries(three_checkpoints, monkeypatch):
+    runs, cloud, a, b, active = three_checkpoints
+    other = ManagedStore(runs.store, "other")
+    after_close(monkeypatch)
+    queries = []
+    execute = Connection.execute
+
+    def capture(db, sql, params=None):
+        if sql.lstrip().startswith("SELECT"):
+            queries.append((sql, params))
+        return execute(db, sql, params)
+
+    monkeypatch.setattr(Connection, "execute", capture)
+    first = batch.review_page(runs.journal, batch.Query(group_by_profile=True, limit=1))
+    assert [i.entry for i in first.items] == [a + ":training"]
+    assert first.next_after and first.total.count == 6
+    count = len(queries)
+    assert count <= 4
+    assert all(b not in params and active not in params for _, params in queries)
+    assert [p for sql, p in queries if "managed_operations" in sql] == [
+        (runs.journal.tenant, a, "training/Job")
+    ]
+    queries.clear()
+    page = batch.review_page(runs.journal, batch.Query(group_by_profile=True, limit=50))
+    assert [i.billing_status for i in page.items] == ["ready"] * 4 + ["pending"] * 2
+    assert len(queries) == count
+    assert all(active not in p for sql, p in queries if "managed_operations" in sql)
+    queries.clear()
+    assert not batch.review_page(other, batch.Query(group_by_profile=True)).items
+    assert len(queries) == 1 and not cloud.calls
+
+
+def test_batch_checks_each_binding_and_isolates_an_invalid_job(three_checkpoints, monkeypatch):
+    runs, cloud, a, b, _ = three_checkpoints
+    after_close(monkeypatch)
+    query = batch.Query(group_by_profile=True, status="needs_evidence")
+    with runs.store.connection() as db:
+        # A valid operation for the wrong run must never qualify its neighbor.
+        source = runs.journal.operation(db, a, "candidate/Job")
+        db.execute(
+            "UPDATE managed_operations SET body=? WHERE run_id=? AND name='candidate/Job'",
+            (json.dumps(source), b),
+        )
+    page = batch.review_page(runs.journal, query)
+    assert [i.billing_status for i in page.items] == ["ready"] * 3 + ["check_receipt"]
+    assert page.billing_groups()[0]["billing_holds"] == [
+        a + ":training",
+        a + ":serving",
+        b + ":training",
+    ]
+    with runs.store.connection() as db:
+        run, _ = runs.journal._row(db, b)
+        run.pop("digest")
+        run["profile_digest"] = "0" * 64
+        run["digest"] = sha(encode(run))
+        db.execute("UPDATE managed_runs SET body=? WHERE id=?", (json.dumps(run), b))
+    # A later run using the same profile must still check its own digest.
+    first = batch.review_page(runs.journal, query.model_copy(update={"limit": 2}))
+    assert [i.run_id for i in first.items] == [a, a]
+    with pytest.raises(Conflict, match="Cannot check AWS billing"):
+        batch.review_page(runs.journal, query)
+    assert not cloud.calls
 
 
 def test_grouped_review_keeps_retired_profiles_separate(aws_managed, stopped_model, monkeypatch):
