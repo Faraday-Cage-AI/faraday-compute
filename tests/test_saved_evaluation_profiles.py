@@ -358,7 +358,14 @@ def test_plan_api_mcp(aws_managed, old_pair, monkeypatch, settings):
                 params = dict(baseline=a, candidate=b, plan_checks=True)
                 review = await tool(client, "compare_models", **params)
                 assert review == dict(expected, workspace_id="home", compute_target="default")
-                await refused(client, "compare_models", **params, matched=True)
+                pair = await tool(client, "compare_models", **params, matched=True)
+                assert pair["remaining_checks"] == 2
+                assert pair["shorter"]["seconds"] < pair["standard"]["seconds"]
+                for name in ("standard", "shorter"):
+                    assert Decimal(pair[name]["remaining_hold_usd"]) == 2 * Decimal(
+                        pair[name]["hold_usd"]
+                    )
+                    assert pair[name]["host_limit"]["status"] == "exceeds_limit"
                 await refused(client, "compare_models", **params, additional_candidates=[a])
 
         asyncio.run(exercise())

@@ -9,6 +9,7 @@ from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import evaluating
 
 from faraday_compute.checkpoint_comparison import compare_matched, compare_models
+from faraday_compute.checkpoint_plan import plan_checks
 from faraday_compute.managed_models import EvaluateSavedModel
 from faraday_compute.managed_serving import SavedServing
 from faraday_compute.model_inventory import ModelInventory
@@ -92,12 +93,19 @@ def test_two_saved_weights(aws_managed, pair, monkeypatch):
         assert result["request"]["serving_requests"] == 0
         assert result["evaluation_only"] == "checkpoint"
         assert saved.submit(i, req, "operator")["id"] == result["id"]
+        with pytest.raises(Conflict, match="Wait for the private evaluation"):
+            plan_checks(saved, pair, matched=True)
         grade(aws_managed, monkeypatch, result["id"], i == a)
         with pytest.raises(Conflict):
             saved.submit(i, req.model_copy(update={"id": uuid4()}), "operator")
         cloud.calls.clear()
     report = compare_matched(runs, a, b)
     assert report.comparison.difference.accuracy_points == -100
+    finished = plan_checks(saved, pair, matched=True)
+    assert finished["remaining_checks"] == 0
+    assert finished["standard"] is None and finished["shorter"] is None
+    assert finished["comparison"]["difference"]["accuracy_points"] == -100
+    assert not cloud.calls
     assert compare_matched(runs, b, a).comparison.difference.accuracy_points == 100
     assert [runs.journal.get(i) for i in pair] == originals
     assert ModelInventory(runs).get(b)["capacity_retry"]["serving_requests"] == 2

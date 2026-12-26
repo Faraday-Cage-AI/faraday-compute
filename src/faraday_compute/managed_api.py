@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from .budget_sessions import BudgetSessions, budget_sessions
-from .checkpoint_plan import MAX_CANDIDATES, CheckpointPlan, plan_checks
+from .checkpoint_plan import MAX_CANDIDATES, CheckpointPlan, MatchedCheckPlan, plan_checks
 from .db import DatabaseError
 from .inference_budget import InferenceBudget
 from .learning_models import Name
@@ -305,22 +305,25 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
     def serve(identifier: UUID, body: ServeSavedModel, request: Request):
         return call(saved.submit, identifier.hex, body, actor(request))
 
-    @router.get("/{identifier}/recheck-plan", response_model=CheckpointPlan)
+    @router.get("/{identifier}/recheck-plan", response_model=CheckpointPlan | MatchedCheckPlan)
     def review_checks(
         identifier: UUID,
         request: Request,
         response: Response,
         candidate: Annotated[list[UUID], Query(min_length=1, max_length=MAX_CANDIDATES)],
         include_execution: bool = False,
+        matched: bool = False,
     ):
         """Price the missing full-test checks without reserving funds or authorizing starts."""
         response.headers["Cache-Control"] = "no-store"
         pin = profile_header(request, required=True)
         runs.check_profile(pin)
-        result = call(plan_checks, saved, [identifier.hex, *(key.hex for key in candidate)])
+        result = call(
+            plan_checks, saved, [identifier.hex, *(key.hex for key in candidate)], matched=matched
+        )
         if result["profile_sha256"] != pin:
             raise HTTPException(409, "Refresh the compute settings and try again.")
-        if not include_execution:
+        if not matched and not include_execution:
             # Previously released MCP clients reject unknown fields.
             result.pop("settings_sha256")
         return result

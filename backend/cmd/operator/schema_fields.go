@@ -486,6 +486,8 @@ var schemaFields = map[string]bool{
 	"rejected":                               true,
 	"rejected_field":                         true,
 	"release":                                true,
+	"remaining_checks":                       true,
+	"remaining_hold_usd":                     true,
 	"remaining_steps":                        true,
 	"repeats":                                true,
 	"repetitions":                            true,

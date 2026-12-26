@@ -2,6 +2,10 @@
     import { onMount, onDestroy } from "svelte";
     import { useStudio } from "#lib/state/context.ts";
     import { Button } from "#lib/components/ui/button/index.js";
+    import {
+        managedMoney,
+        sessionDuration,
+    } from "#lib/features/training/managed.ts";
     import { openManagedRun } from "#lib/features/training/open.ts";
     import { ApiError } from "#lib/api/errors.ts";
     import { modelChoice } from "./identity.ts";
@@ -9,6 +13,8 @@
     import type { Comparison } from "./comparison.ts";
     import {
         checkMatch,
+        validMatchPlan,
+        type MatchPlan,
         reusedScore,
         type MatchReview,
     } from "./matched-test.ts";
@@ -32,6 +38,15 @@
     } = $props();
     const studio = useStudio();
     let data = $state<MatchReview>();
+    let plan = $state.raw<MatchPlan>();
+    let shorter = $state(false);
+    const catalog = $derived(studio.managed.catalog);
+    const pin = $derived(catalog?.compute?.profile_sha256);
+    const operator = $derived(
+        ["admin", "operator"].includes(studio.workspace?.workspace_role ?? ""),
+    );
+    const price = $derived(shorter ? plan?.shorter : plan?.standard);
+    const outdated = $derived(!!plan && pin !== plan.profile_sha256);
     let error = $state("");
     let checking = $state("");
     let loading = $state(false);
@@ -61,17 +76,88 @@
         grader_changed: "Grader changed · Recheck required",
     };
 
+    // A plan includes the same review as the read-only comparison, plus
+    // the total across missing sides. Do not create either start quote here.
+    async function readPair(): Promise<{
+        review: MatchReview;
+        estimate?: MatchPlan;
+    }> {
+        const profile = pin;
+        const read = () =>
+            studio.api<MatchReview>(
+                `/v1/trained-models/${a.id}/compare/${b.id}/matched?include_execution=true`,
+            );
+        if (
+            !profile ||
+            !operator ||
+            !catalog?.evaluation_only?.checkpoint ||
+            catalog.execution !== "aws-sagemaker" ||
+            catalog.customer_compute ||
+            studio.managed.pending ||
+            [a, b].some((m) => m.source.evidence_kind !== "synthetic")
+        ) {
+            return { review: await read() };
+        }
+        let progress: MatchReview | undefined;
+        if (
+            submitted ||
+            active ||
+            [a, b].some((m) => m.serving_session || m.serving.session_id)
+        ) {
+            progress = await read();
+            // Poll without pricing until cleanup. Then price just the missing side.
+            if (
+                !alive ||
+                !current() ||
+                progress.comparison ||
+                [progress.baseline, progress.candidate].some(
+                    (item) => item.state === "active",
+                )
+            )
+                return { review: progress };
+        }
+        try {
+            const estimate = await studio.api<MatchPlan>(
+                `/v1/managed-runs/${a.id}/recheck-plan?candidate=${b.id}&include_execution=true&matched=true`,
+                { headers: { "X-Faraday-Profile-SHA256": profile } },
+            );
+            if (
+                profile !== pin ||
+                !validMatchPlan(
+                    estimate,
+                    profile,
+                    Math.min(
+                        900,
+                        catalog?.time_limits?.serving_seconds || 86400,
+                    ),
+                )
+            )
+                throw new Error();
+            return { review: estimate, estimate };
+        } catch (e) {
+            // A busy or unpriceable pair can still have a saved result or
+            // an active check to follow. Never treat an old price as current.
+            if (
+                e instanceof ApiError &&
+                e.status === 409 &&
+                profile === pin &&
+                alive &&
+                current()
+            )
+                return { review: progress ?? (await read()) };
+            throw e;
+        }
+    }
+
     async function refresh() {
         if (!current() || !alive || loading || checking) return;
         clearTimeout(timer);
         loading = true;
         error = "";
         try {
-            const r = await studio.api<MatchReview>(
-                `/v1/trained-models/${a.id}/compare/${b.id}/matched?include_execution=true`,
-            );
+            const { review, estimate } = await readPair();
             if (!alive || !current()) return;
-            const next = checkMatch(r, a, b, original, studio.workspaceId);
+            const next = checkMatch(review, a, b, original, studio.workspaceId);
             if (
                 submitted &&
                 ![next.baseline, next.candidate].some(
@@ -80,12 +166,15 @@
             )
                 throw new Error();
             submitted = "";
+            shorter = false;
+            plan = estimate;
             data = next;
             if (next.comparison) complete(next.comparison);
             else if (active) timer = setTimeout(() => void refresh(), 5000);
         } catch (e) {
             if (!alive || !current()) return;
             data = undefined;
+            plan = undefined;
             error =
                 e instanceof ApiError && e.status === 409
                     ? e.message
@@ -144,6 +233,49 @@
         {:else if remaining === 2}
             <p class="font-medium" role="status">2 evaluations left</p>
         {/if}
+        {#if outdated}
+            <p role="alert">
+                Compute settings changed. Refresh results for the current price.
+            </p>
+        {:else if price && plan && !checking && !loading}
+            <div
+                class="grid gap-1.5 rounded-md bg-muted/40 p-3 tabular-nums"
+                aria-label="Evaluation budget"
+                role="group"
+            >
+                <div
+                    class="flex flex-wrap items-baseline justify-between gap-1"
+                >
+                    <strong>
+                        {managedMoney(price.remaining_hold_usd)} maximum hold
+                    </strong>
+                    <span class="text-muted-foreground">
+                        {#if remaining === 2}{managedMoney(price.hold_usd)} each ·
+                        {/if}{sessionDuration(price.seconds)} per check
+                    </span>
+                </div>
+                <p>
+                    {#if Number(price.shortfall_usd) > 0}{managedMoney(
+                            price.shortfall_usd,
+                        )} over budget.{:else}Fits the current budget.{/if} Includes
+                    cleanup. Nothing reserved.
+                </p>
+                {#if plan.shorter && plan.standard}
+                    <label class="flex items-center gap-2">
+                        <input type="checkbox" bind:checked={shorter} />
+                        Use {sessionDuration(plan.shorter.seconds)} per check · {managedMoney(
+                            plan.shorter.remaining_hold_usd,
+                        )} total
+                    </label>
+                    {#if shorter}
+                        <p class="text-muted-foreground">
+                            This adds two minutes to the longest recorded time.
+                            A slower GPU start can still time out.
+                        </p>
+                    {/if}
+                {/if}
+            </div>
+        {/if}
         {#each items as item, i (item.run_id)}
             {@const score = reusedScore(
                 item,
@@ -165,6 +297,14 @@
                             test: data.matched_test,
                             inputLimit: data.max_input_tokens,
                             remaining,
+                            estimate:
+                                plan && price
+                                    ? {
+                                          profile: plan.profile_sha256,
+                                          previous: item.evaluation_run_id,
+                                          limit: price,
+                                      }
+                                    : undefined,
                             started,
                         },
                         close: () => {
@@ -200,7 +340,7 @@
                                 : "View run"}
                         </Button>
                     {/if}
-                    {#if (item.state === "ready" || item.state === "retry") && !checking && !active && studio.managed.catalog?.evaluation_only?.checkpoint && ["admin", "operator"].includes(studio.workspace?.workspace_role ?? "")}
+                    {#if (item.state === "ready" || item.state === "retry") && !checking && !active && !outdated && catalog?.evaluation_only?.checkpoint && operator}
                         <Button
                             size="sm"
                             variant="outline"
@@ -218,7 +358,7 @@
         {#if !active && !checking}
             {#if !studio.managed.catalog?.evaluation_only?.checkpoint}
                 <p>Connect a worker that can evaluate saved checkpoints.</p>
-            {:else if !["admin", "operator"].includes(studio.workspace?.workspace_role ?? "")}
+            {:else if !operator}
                 <p>Ask a workspace operator or admin to run this evaluation.</p>
             {:else if studio.managed.pending}
                 <p>Check the previous submission in Training first.</p>

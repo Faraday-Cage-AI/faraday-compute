@@ -5307,14 +5307,19 @@
    {
     "surface": "studio",
     "file": "packages/studio/src/lib/features/models/checkpoint-plan.svelte"
+   },
+   {
+    "surface": "studio",
+    "file": "packages/studio/src/lib/features/models/matched-evaluation.svelte"
    }
   ],
   "tests_only": false,
   "docs": [
-   "docs/model-inventory.md"
+   "docs/model-inventory.md",
+   "docs/workspace-mcp.md"
   ],
   "decision": "keep",
-  "reason": "Planning read for batch rechecks; documented in model-inventory.md.",
+  "reason": "Planning read for independent and matched checkpoint checks.",
   "confidence": "medium",
   "flag": ""
  },

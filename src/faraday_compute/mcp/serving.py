@@ -15,7 +15,7 @@ from ..checkpoint_comparison import (
     ComparisonTable,
     MatchedReview,
 )
-from ..checkpoint_plan import CheckpointPlan
+from ..checkpoint_plan import CheckpointPlan, MatchedCheckPlan
 from ..compute_policy import CLOUD_REQUIRED, cloud_only
 from ..customer_compute import CustomerCompute
 from ..development_samples import MAX_PROMPTS, MAX_ROUNDS, MAX_TOKENS, Plan
@@ -33,7 +33,7 @@ from ..model_inventory import CheckpointMetadata, ModelFilters, matches_dataset,
 from ..source_data import encode, sha
 from ..store import Conflict
 from ..training_metrics import MetricsSnapshot
-from .operator import Problem, dollars, fields, host_limit, money
+from .operator import OperatorConflict, Problem, dollars, fields, host_limit, money
 from .training import (
     Run,
     evaluation_fields,
@@ -63,7 +63,8 @@ class Compare(Contract):
     baseline: UUID
     candidate: UUID
     plan_checks: StrictBool = Field(
-        False, description="Estimate missing full-test evaluations once per synthetic checkpoint."
+        False,
+        description="Estimate AWS checks. Add matched for a shared two-model test.",
     )
     matched: StrictBool = Field(
         False, description="Check private tests with shared limits for exactly two checkpoints."
@@ -230,7 +231,12 @@ async def compare_models(op, args):
     for each ready or retry side. Show any shared max_input_tokens limit,
     remaining_checks and remaining_hold_usd.
     Each check needs its own approval. Use matched=true again to compare the graded pair.
-    With plan_checks=true, inspect latest reusable grades and maximum holds on the same
+    On managed AWS, combine matched=true and plan_checks=true to see the shared
+    synthetic test, remaining_checks, and standard and optional shorter limits.
+    Show the per-check hold_usd and host_limit, combined remaining_hold_usd and
+    budget shortfall_usd. Shorter checks may time out. Quote each missing side
+    with match_with, the selected seconds and expected_profile_sha256 before approval.
+    With plan_checks=true alone, inspect latest reusable grades and maximum holds on the same
     synthetic AWS test. Each needs_check requires a fresh quote_recheck with target=checkpoint,
     its serving_seconds and expected_profile_sha256, without match_with, and separate approval.
     A plan cannot launch or rank models. Its settings_sha256 includes worker and batching.
@@ -239,8 +245,10 @@ async def compare_models(op, args):
     """
     if args.plan_checks:
         ids = [args.baseline, args.candidate, *(args.additional_candidates or [])]
-        if args.matched or len(ids) != len(set(ids)):
-            raise Problem("Choose distinct checkpoints and omit matched when planning checks.")
+        if len(ids) != len(set(ids)):
+            raise Problem("Choose distinct checkpoints when planning checks.")
+        if args.matched and (len(ids) != 2 or args.latest):
+            raise Problem("Choose exactly two different models and omit latest for a matched test.")
         catalog = await training_catalog(op, None)
         pin = catalog.get("compute", {}).get("profile_sha256")
         if (
@@ -250,11 +258,47 @@ async def compare_models(op, args):
         ):
             raise Problem("Select a managed AWS pool in Studio before pricing evaluations.")
         query = urlencode({"candidate": ids[1:], "include_execution": "true"}, doseq=True)
-        plan = CheckpointPlan.model_validate(
-            await op.request(
+        if args.matched:
+            query += "&matched=true"
+        try:
+            response = await op.request(
                 f"managed-runs/{args.baseline}/recheck-plan?{query}", profile_sha256=pin
             )
-        )
+        except OperatorConflict as exc:
+            if args.matched:
+                raise Problem(
+                    "Could not price this pair. Check progress with compare_models, "
+                    "matched=true and no plan_checks. Wait for active evaluations to finish. "
+                    "Check the workspace and AWS profile before reviewing costs again."
+                ) from exc
+            if len(ids) == 2:
+                raise Problem(
+                    "Could not price independent checks. If the limits differ or scores were "
+                    "recovered, use compare_models with matched=true and plan_checks=true "
+                    "for a shared test. Otherwise check access, active runs and the AWS profile."
+                ) from exc
+            raise
+        if args.matched:
+            pair = MatchedCheckPlan.model_validate(response)
+            if (
+                pair.profile_sha256 != pin
+                or pair.baseline.run_id != args.baseline.hex
+                or pair.candidate.run_id != args.candidate.hex
+                or (
+                    pair.comparison
+                    and (
+                        pair.comparison.baseline.customer_compute
+                        or pair.comparison.candidate.customer_compute
+                    )
+                )
+            ):
+                raise Problem("Matched plan mismatch. Check the pair and compute profile.")
+            result = pair.model_dump(mode="json")
+            for option in ("standard", "shorter"):
+                if limit := result[option]:
+                    limit["host_limit"] = host_limit(op.max_hold, limit["hold_usd"])
+            return result
+        plan = CheckpointPlan.model_validate(response)
         if plan.profile_sha256 != pin or [c.run_id for c in plan.checks] != [i.hex for i in ids]:
             raise Problem("Checkpoint plan mismatch. Check the workspace and compute profile.")
         if not plan.settings_sha256:
@@ -533,10 +577,10 @@ async def _recheck_plan(op, args):
         spec = MatchPlan.model_validate(quote.get("matched_test"))
         count = quote.get("remaining_checks")
         if "max_input_tokens" in quote:
-            limit = quote["max_input_tokens"]
-            if type(limit) is not int or not max(16, spec.settings.max_tokens) <= limit <= 32768:
+            tokens = quote["max_input_tokens"]
+            if type(tokens) is not int or not max(16, spec.settings.max_tokens) <= tokens <= 32768:
                 raise Problem("Review the shared evaluation input limit in Studio.")
-            plan["max_input_tokens"] = limit
+            plan["max_input_tokens"] = tokens
         if (
             set(spec.models) != {args.run_id.hex, args.match_with.hex}
             or spec.models[args.run_id.hex] != plan["checkpoint_sha256"]

@@ -6764,6 +6764,98 @@
     "title": "MatchPlan",
     "type": "object"
    },
+   "MatchedCheckPlan": {
+    "additionalProperties": false,
+    "properties": {
+     "baseline": {
+      "$ref": "#/components/schemas/TestProgress"
+     },
+     "candidate": {
+      "$ref": "#/components/schemas/TestProgress"
+     },
+     "comparison": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Comparison"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "matched_test": {
+      "$ref": "#/components/schemas/MatchPlan"
+     },
+     "max_input_tokens": {
+      "anyOf": [
+       {
+        "maximum": 32768.0,
+        "minimum": 16.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Input Tokens"
+     },
+     "profile_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Profile Sha256",
+      "type": "string"
+     },
+     "remaining_checks": {
+      "maximum": 2.0,
+      "minimum": 0.0,
+      "title": "Remaining Checks",
+      "type": "integer"
+     },
+     "reserved": {
+      "title": "Reserved",
+      "type": "boolean"
+     },
+     "serving_requests": {
+      "maximum": 0.0,
+      "minimum": 0.0,
+      "title": "Serving Requests",
+      "type": "integer"
+     },
+     "shorter": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PairLimit"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "standard": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PairLimit"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "matched_test",
+     "baseline",
+     "candidate",
+     "comparison",
+     "profile_sha256",
+     "remaining_checks",
+     "standard",
+     "shorter",
+     "reserved",
+     "serving_requests"
+    ],
+    "title": "MatchedCheckPlan",
+    "type": "object"
+   },
    "MatchedReview": {
     "additionalProperties": false,
     "properties": {
@@ -7618,6 +7710,40 @@
      "scores"
     ],
     "title": "Observation",
+    "type": "object"
+   },
+   "PairLimit": {
+    "additionalProperties": false,
+    "properties": {
+     "hold_usd": {
+      "pattern": "^(0|[1-9][0-9]{0,13})\\.[0-9]{6}$",
+      "title": "Hold Usd",
+      "type": "string"
+     },
+     "remaining_hold_usd": {
+      "pattern": "^(0|[1-9][0-9]{0,13})\\.[0-9]{6}$",
+      "title": "Remaining Hold Usd",
+      "type": "string"
+     },
+     "seconds": {
+      "maximum": 900.0,
+      "minimum": 60.0,
+      "title": "Seconds",
+      "type": "integer"
+     },
+     "shortfall_usd": {
+      "pattern": "^(0|[1-9][0-9]{0,13})\\.[0-9]{6}$",
+      "title": "Shortfall Usd",
+      "type": "string"
+     }
+    },
+    "required": [
+     "seconds",
+     "hold_usd",
+     "remaining_hold_usd",
+     "shortfall_usd"
+    ],
+    "title": "PairLimit",
     "type": "object"
    },
    "PlacementAttempt": {
@@ -26964,6 +27090,16 @@
        "title": "Include Execution",
        "type": "boolean"
       }
+     },
+     {
+      "in": "query",
+      "name": "matched",
+      "required": false,
+      "schema": {
+       "default": false,
+       "title": "Matched",
+       "type": "boolean"
+      }
      }
     ],
     "responses": {
@@ -26971,7 +27107,15 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/CheckpointPlan"
+         "anyOf": [
+          {
+           "$ref": "#/components/schemas/CheckpointPlan"
+          },
+          {
+           "$ref": "#/components/schemas/MatchedCheckPlan"
+          }
+         ],
+         "title": "Response Review Checks V1 Managed Runs  Identifier  Recheck Plan Get"
         }
        }
       },
