@@ -1330,28 +1330,54 @@ it("keeps AWS review while filtering and copies only the selected page", async (
     await expect.element(button("Previous holds")).toBeDisabled();
 });
 
-it.each(["duplicate", "malformed", "unrecognized"])(
-    "hides the billing command for %s receipts",
-    async (problem) => {
-        const { items } = billingReview();
-        if (problem === "duplicate")
-            items[2] = { ...items[1], kind: "serving" };
-        if (problem === "malformed") items[0].run_id = "bad-data";
-        if (problem === "unrecognized") items[0].billing_status = "unknown";
-        await openBilling();
-        await expect
-            .element(page.getByRole("alert"))
-            .toHaveTextContent("Couldn’t verify compute holds");
-        await expect
-            .element(button("Copy billing command"))
-            .not.toBeInTheDocument();
-        await expect
-            .element(button("Copy review command"))
-            .not.toBeInTheDocument();
-        await button("Refresh balances").click();
-        await expect.element(button("Check AWS billing")).toBeVisible();
-    },
-);
+it("includes Go reservations without linking to a missing run or offering to settle them", async () => {
+    await page.viewport(320, 840);
+    const { items } = billingReview();
+    Object.assign(items[2], { operator: "go" });
+    await openBilling();
+    await expect
+        .element(page.getByText("Review in the Go operator"))
+        .toBeVisible();
+    await expect.element(page.getByText("Training · cccccccccc")).toBeVisible();
+    await expect
+        .element(button("Training · cccccccccc · Open run"))
+        .not.toBeInTheDocument();
+    await expect
+        .element(button("Training · aaaaaaaaaa · Open run"))
+        .toBeVisible();
+    await page.getByText("Show command and review steps").click();
+    await expect
+        .element(page.getByText(/^faraday managed settle-aws/))
+        .not.toHaveTextContent("c".repeat(32));
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
+});
+
+it.each([
+    "duplicate",
+    "malformed",
+    "unrecognized",
+    "Go marked ready",
+    "unknown operator",
+])("hides the billing command for %s receipts", async (problem) => {
+    const { items } = billingReview();
+    if (problem === "duplicate") items[2] = { ...items[1], kind: "serving" };
+    if (problem === "malformed") items[0].run_id = "bad-data";
+    if (problem === "unrecognized") items[0].billing_status = "unknown";
+    if (problem === "Go marked ready")
+        Object.assign(items[0], { operator: "go" });
+    if (problem === "unknown operator")
+        Object.assign(items[2], { operator: "unknown" });
+    await openBilling();
+    await expect
+        .element(page.getByRole("alert"))
+        .toHaveTextContent("Couldn’t verify compute holds");
+    await expect
+        .element(button("Copy billing command"))
+        .not.toBeInTheDocument();
+    await expect.element(button("Copy review command")).not.toBeInTheDocument();
+    await button("Refresh balances").click();
+    await expect.element(button("Check AWS billing")).toBeVisible();
+});
 
 it("reviews earlier profiles separately even when the current allowance is clear", async () => {
     await page.viewport(320, 840);

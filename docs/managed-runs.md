@@ -722,6 +722,10 @@ It can include AWS account and resource identifiers.
   charge before settling that stage. A missing receipt, a rejected create or
   an empty billing search cannot establish a zero charge.
 
+Rows with `job_operation=go_operator` are training orders admitted by Go.
+They have no `lookup_arn` here. Use the originating operator for review and
+settlement.
+
 For an observed SageMaker job, match `lookup_arn` to the exact training job
 or endpoint in the payer's billing evidence. Check that the billing window
 covers its full lifetime and that the charge belongs to this run and stage.

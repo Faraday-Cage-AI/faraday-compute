@@ -50,23 +50,15 @@ def _report(journal, db, profile):
     active = finished = 0
     # Use the full tenant ledger. Training samples ten runs for the current profile
     # and the history list is limited to the latest hundred across profiles.
-    rows = db.execute(
-        "SELECT h.* FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
-        "WHERE r.tenant=? AND (?::text IS NULL OR r.profile=?) AND h.held_micro!=0 "
-        "ORDER BY r.rowid, h.stage DESC",
-        (journal.tenant, profile, profile),
-    )
-    for row in rows:
+    for receipt in compute_holds.all_receipts(journal, db, profile):
+        row, run, saved = receipt.hold, receipt.run, receipt.profile
         identifier, stage, held = row["run_id"], row["stage"], row["held_micro"]
-        compute_holds.check_hold(row)
-        run, _ = journal._row(db, identifier)
-        saved = journal.saved_profile(db, run)
         role = "training" if stage == "training" else "candidate"
-        op = journal.operation(db, identifier, f"{role}/Job")
+        op = journal.operation(db, identifier, f"{role}/Job") if run is not None else None
         lookup = None
         if saved.compute.backend == "aws-sagemaker" and op and op["state"] == "observed":
             lookup = _resource(saved.compute.aws, run, role, op)
-        status = compute_holds.hold_status(run["phase"], run["result"].get("cleanup_complete"))
+        status = receipt.item.status
         if status == "active":
             active += held
         else:
@@ -74,16 +66,18 @@ def _report(journal, db, profile):
         items.append(
             {
                 "run_id": identifier,
-                "created_at": run["created_at"],
+                "created_at": run["created_at"] if run else receipt.item.created_at.isoformat(),
                 "profile": saved.name,
                 "project": saved.project,
                 "backend": saved.compute.backend,
-                "phase": run["phase"],
+                "phase": row["phase"],
                 "stage": stage,
                 "held_usd": dollars(held),
                 "expected_revision": row["revision"],
                 "status": status,
-                "job_operation": op["state"] if op else "no_intent",
+                "job_operation": op["state"]
+                if op
+                else ("go_operator" if run is None else "no_intent"),
                 "lookup_arn": lookup,
             }
         )

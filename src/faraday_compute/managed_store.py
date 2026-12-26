@@ -212,26 +212,41 @@ class ManagedStore:
 
     def capacity_with_holds(self, db, profile):
         """Read admission totals and the separate receipt breakdown in one snapshot."""
-        history = db.execute(
-            "SELECT phase FROM managed_runs WHERE tenant=? AND profile=?",
-            (self.tenant, profile.name),
-        ).fetchall()
+        history = {}
+        orders = set()
         held = charged = 0
         # The run list spans profiles and is paginated. Derive the breakdown from
         # the same scoped ledger as admission, counting a two-stage run only once.
         finished = {}
         by_stage = {"training": 0, "serving": 0}
+        # The Go operator seals the tenant and profile into its training plan.
+        # Include settled charges and active orders even when no hold remains.
         for row in db.execute(
-            "SELECT r.id, r.phase, h.stage, h.held_micro, h.charge_micro "
-            "FROM managed_compute_holds h JOIN managed_runs r ON r.id=h.run_id "
-            "WHERE r.tenant=? AND r.profile=? ORDER BY r.rowid",
-            (self.tenant, profile.name),
+            """
+            SELECT r.id, r.phase, r.ordered, h.stage, h.held_micro, h.charge_micro
+            FROM (
+                SELECT id, phase, false AS ordered, rowid AS position
+                FROM managed_runs WHERE tenant=? AND profile=?
+                UNION ALL
+                SELECT id, phase, true, NULL
+                FROM run_orders WHERE plan->'binding'->>'tenant'=? AND plan->>'profile'=?
+            ) r LEFT JOIN managed_compute_holds h ON r.id=h.run_id
+            ORDER BY r.position, h.rowid
+            """,
+            (self.tenant, profile.name, self.tenant, profile.name),
         ):
+            key = row["id"]
+            if row["ordered"]:
+                if key in history or row["stage"] != "training":
+                    raise Conflict("Inconsistent training order reservation")
+                orders.add(key)
+            history[key] = row["phase"]
+            if row["stage"] is None:
+                continue
             held += row["held_micro"]
             charged += row["charge_micro"] or 0
             if row["phase"] in TERMINAL and row["held_micro"]:
                 by_stage[row["stage"]] += row["held_micro"]
-                key = row["id"]
                 finished[key] = finished.get(key, 0) + row["held_micro"]
         pending = sum(by_stage.values())
         limit = evaluation_funding.effective_limit(self, db, profile, held + charged)
@@ -239,7 +254,7 @@ class ManagedStore:
         # Keep display details out of that record even when the balance is unchanged.
         allowance = {
             "history_full": len(history) >= 10000,
-            "active_runs": sum(r["phase"] not in TERMINAL for r in history),
+            "active_runs": sum(phase not in TERMINAL for phase in history.values()),
             "max_active_runs": profile.max_active_runs,
             "held_usd": dollars(held),
             "recorded_charges_usd": dollars(charged),
@@ -254,7 +269,11 @@ class ManagedStore:
                 "serving_usd": dollars(by_stage["serving"]),
                 "run_count": len(finished),
                 "items": [
-                    {"run_id": key, "held_usd": dollars(finished[key])}
+                    {
+                        "run_id": key,
+                        "held_usd": dollars(finished[key]),
+                        **({"operator": "go"} if key in orders else {}),
+                    }
                     for key in list(finished)[:10]
                 ],
             },

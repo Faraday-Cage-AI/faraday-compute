@@ -53,6 +53,7 @@ class Page(compute_holds.Page):
         for item in self.items:
             if (
                 item.entry in entries
+                or (item.operator and item.billing_status not in {"pending", "check_receipt"})
                 or (item.billing_status == "pending") != (item.status != "needs_evidence")
                 or projects.setdefault(item.profile, item.project) != item.project
                 or profiles.setdefault(item.run_id, item.profile) != item.profile
@@ -109,7 +110,9 @@ def _operation_rows(journal, db, receipts):
     keys = [
         (r.item.run_id, _job(r.hold["stage"]))
         for r in receipts
-        if r.item.status == "needs_evidence" and r.profile.compute.backend == "aws-sagemaker"
+        if r.run is not None
+        and r.item.status == "needs_evidence"
+        and r.profile.compute.backend == "aws-sagemaker"
     ]
     if not keys:
         return {}
@@ -126,6 +129,9 @@ def _operation_rows(journal, db, receipts):
 def _eligibility(journal, operations, receipt, today):
     if receipt.item.status != "needs_evidence":
         return "pending"
+    # A Go order's plan proves a reservation, never an observed SageMaker job.
+    if receipt.run is None:
+        return "check_receipt"
     if receipt.profile.compute.backend != "aws-sagemaker":
         return "other_provider"
     try:

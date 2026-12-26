@@ -539,11 +539,13 @@ client, serving, and HTTP routes. Staging and the checkpoint archive are in
 `managed_runs`, so a checkpoint registered by Go is not served until they read
 `run_checkpoints`. Both operators' monthly workspace budget (`workspace_budget.py`
 and `internal/budget`) take a Go run's project and phase from `run_orders`, so its
-hold counts against the workspace and project caps whoever admits the next run. The
-Python views that are scoped by compute profile or that join `managed_runs` (the
-profile allowance, `/v1/workspace-budget/compute-holds`, archive reserves and the
-charge review) do not see a Go run. Do not admit runs with both operators for one
-workspace until they do.
+hold counts against the workspace and project caps whoever admits the next run.
+Both admission paths count the profile's active runs, reservations and recorded
+charges across the two ledgers. Python's compute holds and charge reviews also
+include Go training orders bound to the tenant and saved profile. Their
+`operator=go` rows carry no Python job receipt or AWS billing lookup.
+Keep a single writer per workspace. Archive reserves, checkpoint downloads
+and settlement still need the operator that created the run.
 
 ### Managed-run routes
 

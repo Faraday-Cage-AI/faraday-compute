@@ -48,6 +48,30 @@ it("shows why the budget is held with zero active runs and opens the receipt", a
     expect(writesOf(h.calls)).toHaveLength(0);
 });
 
+it("keeps Go orders in the balance without opening a missing Python receipt", async () => {
+    const h = connectHarness(createHarness());
+    const mixed = structuredClone(catalog);
+    const finished = mixed.compute_holds!.finished;
+    finished.training_usd = finished.total_usd;
+    finished.serving_usd = "0.000000";
+    finished.items[0].operator = "go";
+    const view = await render(ManagedAllowance, {
+        props: { catalog: mixed, showRuns: true },
+        context: studioContext(h.studio),
+    });
+    await view.getByText("$9.59 held for 1 finished run").click();
+    await expect
+        .element(view.getByText("Review in the Go operator"))
+        .toBeVisible();
+    await expect
+        .element(view.getByRole("button", { name: /View receipt/ }))
+        .not.toBeInTheDocument();
+    await expect
+        .element(view.getByText("Estimated GPU cost for these holds"))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("keeps review inside the new run dialog with no nested run links", async () => {
     const h = connectHarness(createHarness());
     const view = await render(ManagedAllowance, {

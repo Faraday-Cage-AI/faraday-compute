@@ -7,6 +7,7 @@
 <script lang="ts">
     import { Button } from "#lib/components/ui/button/index.js";
     import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
+    import { short } from "#lib/format/index.ts";
     import { useStudio } from "#lib/state/context.ts";
     import { heldEstimate, heldReceipts } from "./held-estimate.ts";
     import { openManagedRun } from "./open.ts";
@@ -122,42 +123,58 @@
                     <ul aria-label="Outstanding receipts" class="mt-1 divide-y">
                         {#each receipts as row (row.run.id)}
                             <li>
-                                <Button
-                                    variant="ghost"
-                                    type="button"
-                                    class="h-auto min-h-11 w-full justify-between gap-2 px-1 py-2 text-left whitespace-normal"
-                                    onclick={() =>
-                                        openManagedRun(
-                                            studio,
-                                            row.run,
-                                            "charges",
-                                        )}
-                                >
-                                    <span class="min-w-0 flex-1">
-                                        <span class="sr-only">
-                                            View receipt for
+                                {#if row.operator === "go"}
+                                    <div
+                                        class="flex flex-wrap justify-between gap-2 px-1 py-2"
+                                    >
+                                        <span>
+                                            Training · {short(row.run.id)}
                                         </span>
-                                        <span class="block truncate">
-                                            {row.name}
-                                        </span>
-                                        {#if row.detail}
-                                            <span
-                                                class="block text-xs font-normal text-muted-foreground"
-                                            >
-                                                {row.detail}
+                                        <span>{row.amount} held</span>
+                                    </div>
+                                    <p
+                                        class="px-1 pb-2 text-xs text-muted-foreground"
+                                    >
+                                        Review in the Go operator
+                                    </p>
+                                {:else}
+                                    <Button
+                                        variant="ghost"
+                                        type="button"
+                                        class="h-auto min-h-11 w-full justify-between gap-2 px-1 py-2 text-left whitespace-normal"
+                                        onclick={() =>
+                                            openManagedRun(
+                                                studio,
+                                                row.run,
+                                                "charges",
+                                            )}
+                                    >
+                                        <span class="min-w-0 flex-1">
+                                            <span class="sr-only">
+                                                View receipt for
                                             </span>
-                                        {/if}
-                                    </span>
-                                    <span class="shrink-0 tabular-nums">
-                                        {row.amount}<span class="sr-only">
-                                            held
+                                            <span class="block truncate">
+                                                {row.name}
+                                            </span>
+                                            {#if row.detail}
+                                                <span
+                                                    class="block text-xs font-normal text-muted-foreground"
+                                                >
+                                                    {row.detail}
+                                                </span>
+                                            {/if}
                                         </span>
-                                    </span>
-                                    <ChevronRightIcon
-                                        aria-hidden="true"
-                                        class="text-muted-foreground"
-                                    />
-                                </Button>
+                                        <span class="shrink-0 tabular-nums">
+                                            {row.amount}<span class="sr-only">
+                                                held
+                                            </span>
+                                        </span>
+                                        <ChevronRightIcon
+                                            aria-hidden="true"
+                                            class="text-muted-foreground"
+                                        />
+                                    </Button>
+                                {/if}
                             </li>
                         {/each}
                     </ul>

@@ -180,30 +180,37 @@ func pinned(r *http.Request, required bool) (string, error) {
 	return values[0], nil
 }
 
-// profileAllowance refuses a run that would take the profile past its
-// max_reserved_usd. Everything the profile's runs still hold or were charged
-// counts, finished runs with a pending hold included, as
-// ManagedStore.allowance_blocks counts it.
-func (a *api) profileAllowance(ctx context.Context, q database.Queries, profile savedProfile, hold int64) (blocked, err error) {
-	var committed int64
-	err = q.QueryRow(ctx, `SELECT COALESCE(SUM(h.held_micro + COALESCE(h.charge_micro, 0)), 0)::bigint
-		FROM managed_compute_holds h JOIN run_orders o ON o.id = h.run_id
-		WHERE o.plan->>'profile' = $1`, profile.name).Scan(&committed)
-	if err != nil {
-		return nil, err
-	}
-	limit, _ := budget.CeilMicro(profile.maxReserved)
-	if committed+hold > limit {
-		return conflict("Compute budget has insufficient uncommitted funds. Available USD " + budget.Dollars(max(0, limit-committed)) + ", requested USD " + budget.Dollars(hold)), nil
-	}
-	return nil, nil
+type profileUsage struct {
+	active    int
+	committed int64
 }
 
-func (a *api) activeRuns(ctx context.Context, q database.Queries, profile string) (int, error) {
-	var n int
-	err := q.QueryRow(ctx, `SELECT count(*) FROM run_orders
-		WHERE plan->>'profile' = $1 AND phase NOT IN ('stopped','failed','artifact_ready')`, profile).Scan(&n)
-	return n, err
+// Count each active run once but every stage it holds or has been charged.
+// Recheck the same totals under the admission lock, including Python runs
+// that started or finished after the quote was issued.
+func readProfileUsage(ctx context.Context, q database.Queries, tenant, profile string) (profileUsage, error) {
+	var usage profileUsage
+	err := q.QueryRow(ctx, `
+		WITH history AS (
+			SELECT id, phase FROM run_orders
+			WHERE plan->>'profile'=$1 AND COALESCE(plan->'binding'->>'tenant', $2)=$2
+			UNION ALL
+			SELECT id, phase FROM managed_runs WHERE profile=$1 AND tenant=$2
+		)
+		SELECT count(DISTINCT r.id) FILTER (WHERE r.phase NOT IN
+			('stopped','failed','artifact_ready','evaluation_failed')),
+			COALESCE(SUM(h.held_micro + COALESCE(h.charge_micro, 0)), 0)::bigint
+		FROM history r LEFT JOIN managed_compute_holds h ON h.run_id=r.id`,
+		profile, tenant).Scan(&usage.active, &usage.committed)
+	return usage, err
+}
+
+func (usage profileUsage) allowance(profile savedProfile, hold int64) error {
+	limit, _ := budget.CeilMicro(profile.maxReserved)
+	if hold > limit-usage.committed {
+		return conflict("Compute budget has insufficient uncommitted funds. Available USD " + budget.Dollars(max(0, limit-usage.committed)) + ", requested USD " + budget.Dollars(hold))
+	}
+	return nil
 }
 
 // ---- Catalog ----
@@ -215,12 +222,12 @@ func (a *api) catalog(w http.ResponseWriter, r *http.Request, ws workspace, p pr
 	}
 	ctx := r.Context()
 	var profile savedProfile
-	var active int
+	var usage profileUsage
 	err := a.db.Read(ctx, ws.schema, func(q database.Queries) (err error) {
 		if profile, err = a.managed.activeProfile(ctx, q, ws); err != nil {
 			return err
 		}
-		active, err = a.activeRuns(ctx, q, profile.name)
+		usage, err = readProfileUsage(ctx, q, ws.tenant, profile.name)
 		return err
 	})
 	if errors.Is(err, errNoProfile) {
@@ -252,7 +259,7 @@ func (a *api) catalog(w http.ResponseWriter, r *http.Request, ws workspace, p pr
 		}
 	case a.managed.Resource == nil:
 		reason = notConfiguredText
-	case active >= profile.maxActive:
+	case usage.active >= profile.maxActive:
 		reason = "The compute profile is already running its maximum number of runs."
 	default:
 		out["available"] = true
@@ -278,7 +285,7 @@ func (a *api) catalog(w http.ResponseWriter, r *http.Request, ws workspace, p pr
 	out["models"], out["training_options"] = models, training
 	out["compute"] = object{"profile_sha256": profile.digest, "target": string(profile.target)}
 	out["targets"] = entries.Targets
-	out["max_reserved_usd"], out["max_active_runs"], out["active_runs"] = profile.maxReserved, profile.maxActive, active
+	out["max_reserved_usd"], out["max_active_runs"], out["active_runs"] = profile.maxReserved, profile.maxActive, usage.active
 	if r.URL.Query().Has("include_workspace_policy") {
 		w.Header().Set("Cache-Control", "no-store")
 		role := p.role
@@ -518,18 +525,17 @@ func (a *api) prepareRun(w http.ResponseWriter, r *http.Request, ws workspace, p
 		if blocks, err = (budget.Monthly{}).FundingBlocks(ctx, q, map[string]int64{plan.Project: hold}, 0); err != nil {
 			return err
 		}
-		active, err := a.activeRuns(ctx, q, profile.name)
+		usage, err := readProfileUsage(ctx, q, ws.tenant, profile.name)
 		if err != nil {
 			return err
 		}
-		if active >= profile.maxActive {
+		if usage.active >= profile.maxActive {
 			blocks = append(blocks, conflict("The compute profile is already running its maximum number of runs"))
 		}
-		blocked, err := a.profileAllowance(ctx, q, profile, hold)
-		if blocked != nil {
+		if blocked := usage.allowance(profile, hold); blocked != nil {
 			blocks = append(blocks, blocked)
 		}
-		return err
+		return nil
 	})
 	if err != nil {
 		managedFail(w, err)
@@ -635,22 +641,18 @@ func (a *api) createRun(w http.ResponseWriter, r *http.Request, ws workspace, p 
 			if _, _, err := a.buildPlan(ctx, q, ws, current, req, false); err != nil {
 				return err
 			}
-			active, err := a.activeRuns(ctx, q, current.name)
+			usage, err := readProfileUsage(ctx, q, ws.tenant, current.name)
 			if err != nil {
 				return err
 			}
-			if active >= current.maxActive {
+			if usage.active >= current.maxActive {
 				return conflict("The compute profile is already running its maximum number of runs")
 			}
 			hold, err := plan.Check()
 			if err != nil {
 				return apiError{422, err.Error()}
 			}
-			blocked, err := a.profileAllowance(ctx, q, current, hold)
-			if blocked != nil {
-				return blocked
-			}
-			return err
+			return usage.allowance(current, hold)
 		},
 	})
 	if err != nil {

@@ -38,7 +38,7 @@ export interface ManagedComputeHolds {
         training_usd: string;
         serving_usd: string;
         run_count: number;
-        items: { run_id: string; held_usd: string }[];
+        items: { run_id: string; held_usd: string; operator?: "go" }[];
     };
 }
 

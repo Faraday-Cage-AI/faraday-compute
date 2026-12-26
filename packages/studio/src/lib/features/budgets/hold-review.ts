@@ -18,6 +18,7 @@ type Run = Reservation & {
     kind: Exclude<keyof typeof kinds, "inference">;
     profile: string;
     created_at: string;
+    operator?: "go";
     billing_status?: keyof typeof billingLabels;
 };
 type Request = Reservation & {
@@ -59,7 +60,11 @@ export function awsBillingEntries(rows: Report["items"]) {
     let micros = 0n;
     let profile: string | undefined;
     for (const row of rows) {
-        if ("run_id" in row && row.billing_status === "ready") {
+        if (
+            "run_id" in row &&
+            row.billing_status === "ready" &&
+            !row.operator
+        ) {
             profile ??= row.profile;
             if (row.profile !== profile) throw new Error("Mixed profiles");
             entries.push(entry(row));
@@ -157,6 +162,8 @@ export function validateReport(
                     ? !compute ||
                       typeof row.run_id !== "string" ||
                       !/^[a-f0-9]{32}$/.test(row.run_id) ||
+                      (row.operator !== undefined &&
+                          (row.operator !== "go" || row.kind !== "training")) ||
                       !["training", "serving", "evaluation"].includes(
                           row.kind,
                       ) ||
@@ -191,6 +198,10 @@ export function validateReport(
                     profiles.get(row.run_id) !== row.profile) ||
                 typeof row.billing_status !== "string" ||
                 !Object.hasOwn(billingLabels, row.billing_status) ||
+                (row.operator === "go" &&
+                    !["pending", "check_receipt"].includes(
+                        row.billing_status,
+                    )) ||
                 (row.billing_status === "pending") !==
                     (row.status !== "needs_evidence") ||
                 entries.has(entry(row))

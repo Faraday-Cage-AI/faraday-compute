@@ -96,8 +96,12 @@ A saved model evaluation appears once under its own activity.
 - **Check charge** means cleanup was confirmed. An operator still needs
   [provider billing evidence](managed-runs.md#find-outstanding-compute-reservations).
 
-Choose a stage to open its run receipt at **Compute charges**. A reservation
-is the amount held toward a limit. Neither a finished run nor a meter reading
+Choose a stage to open its run receipt at **Compute charges**. For training
+rows marked **Review in the Go operator**, use that operator to verify the
+job and final charge. These rows count toward the balance and never enter
+the AWS billing command in Studio.
+
+A reservation is the amount held toward a limit. Neither a finished run nor a meter reading
 establishes the final provider charge.
 
 Use `GET /v1/workspace-budget/compute-holds` or the local read-only command
