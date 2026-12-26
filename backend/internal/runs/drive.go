@@ -198,7 +198,7 @@ func (o *Orchestrator) step(ctx context.Context, c jobs.Claim, ord Order) (*jobs
 	case Verifying:
 		return o.verify(ctx, c, ord)
 	case Stopping:
-		return o.stop(ctx, c, ord)
+		return o.stop(ctx, ord)
 	}
 	return nil, fmt.Errorf("run is in unexpected phase %q", ord.Phase)
 }
@@ -526,7 +526,7 @@ func lock(ctx context.Context, q database.Queries, id string) (Order, error) {
 	return cur, err
 }
 
-func (o *Orchestrator) stop(ctx context.Context, c jobs.Claim, ord Order) (*jobs.Outcome, error) {
+func (o *Orchestrator) stop(ctx context.Context, ord Order) (*jobs.Outcome, error) {
 	// Shutdown first records that the run is stopping, so nothing new is
 	// created for it, then removes what exists, newest first, and reports done
 	// only when the provider confirms.
@@ -537,11 +537,13 @@ func (o *Orchestrator) stop(ctx context.Context, c jobs.Claim, ord Order) (*jobs
 	case errors.Is(err, compute.ErrOwnership), errors.Is(err, compute.ErrDrift):
 		// A resource carries another identity. It is neither adopted nor
 		// deleted, and the hold stays until a person decides.
-		next, terr := o.transition(ctx, c, ord, Attention, map[string]any{"attention": "Provider resources need attention"}, "")
-		if terr != nil {
-			return nil, terr
+		// Publish Attention in the same transaction that retires this driver.
+		// Otherwise Cancel can see Attention and reuse a job that is exiting.
+		out := finished(Order{Phase: Attention})
+		out.Commit = func(ctx context.Context, q database.Queries) error {
+			_, err := move(ctx, q, ord, Attention, map[string]any{"attention": "Provider resources need attention"}, "")
+			return err
 		}
-		out := finished(next)
 		return &out, nil
 	case err != nil:
 		return nil, err
