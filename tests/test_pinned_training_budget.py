@@ -5,6 +5,7 @@ import json
 from decimal import Decimal
 
 import pytest
+from test_base_check import automatic_run, failed_endpoint
 from test_managed_request_fit import limits
 from test_managed_sagemaker import aws_managed as aws_managed
 from test_managed_sagemaker import exported
@@ -156,3 +157,35 @@ def test_stdio_pinned_stage_suggestion_and_exact_hold(
 
     with operator(settings) as api:
         asyncio.run(exercise(api))
+
+
+@pytest.mark.parametrize("change", ["add", "remove", "edit", "serving", "training"])
+def test_saved_capacity_retry_ignores_only_training_ceilings(aws_managed, priced, change):
+    # A retry was approved before the operator restarted with a new rate file.
+    if change == "add":
+        priced(pinned_training_hourly_usd=None)
+    fixture = automatic_run(aws_managed)
+
+    def restart(runs, key):
+        if change == "remove":
+            priced(pinned_training_hourly_usd=None)
+        elif change == "edit":
+            priced(pinned_training_hourly_usd={L4: "1.20"})
+        elif change in ("training", "serving"):
+            priced(**{change: {L4: "1.12", A10: "1.408"}})
+        else:
+            priced()
+
+    runs, cloud, key = failed_endpoint(fixture, requests=4, before_cleanup=restart)
+    parent = runs.get(key)
+    retry = parent["progress"]["capacity_retry"]
+    if change in ("training", "serving"):
+        assert retry == {"blocked": "review"}
+        assert len(runs.journal.list()) == 1
+    else:
+        assert "run_id" in retry, retry
+        child = runs.get(retry["run_id"])
+        assert child["phase"] == "queued" and child["serving_from"] == key
+        assert child["compute"][0]["held_usd"] == parent["workflow"]["limits_usd"]["capacity_retry"]
+        assert len(runs.journal.list()) == 2
+    assert not cloud.calls

@@ -1123,7 +1123,9 @@ This setting applies only to a new training run with an explicit instance type
 and its attached evaluation and serving stage. Both AWS requests must use that
 type. Automatic placement, other types, capacity retries and separate restarts
 of saved weights still need the pool ceiling. An estimate alone never reduces
-a hold. Existing workflows retain their original prices and holds.
+a hold. Existing workflows retain their original prices and holds. Editing
+only this ceiling preserves previously approved serving retries. A change
+to the underlying price table still requires review.
 
 For example, take two 60-second stages, 1,800 seconds of cleanup per stage and
 $0.10 overhead. At a pool ceiling of $1.515 per hour the hold is $1.665500.

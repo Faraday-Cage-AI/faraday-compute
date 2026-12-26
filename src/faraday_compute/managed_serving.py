@@ -336,6 +336,16 @@ def matched_exports(runs, db, parent, peer_id):
     return spec, validate(parent), peer
 
 
+def _retry_prices(rates):
+    # Saved-weight retries reserve the full pool rate. Only a ceiling for new
+    # training can change independently of the prices and placement they approved.
+    if rates is None:
+        return None
+    if not isinstance(rates, dict):
+        raise Conflict("Invalid GPU rate sheet")
+    return {k: v for k, v in rates.items() if k != "pinned_training_hourly_usd"}
+
+
 class SavedServing:
     def __init__(self, runs):
         self.runs = runs
@@ -368,13 +378,15 @@ class SavedServing:
             plan, request = parent["workflow"], parent["request"]
             budget = runs.require_inference_budget(db)
             limits = plan["limits_usd"]
+            recorded = parent.get("gpu_rates")
             if (
-                budget_version(
+                _retry_prices(recorded) != _retry_prices(runs.rates)
+                or budget_version(
                     budget,
                     limits,
                     request["training_timeout_seconds"],
                     request["serving_seconds"],
-                    gpu_rates=runs.rates,
+                    gpu_rates=recorded,
                 )
                 != plan["stages"]["budget"]
                 or harness(runs.settings, "sft", plan["raw_order_check"])
