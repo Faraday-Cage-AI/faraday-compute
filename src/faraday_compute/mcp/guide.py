@@ -285,10 +285,20 @@ async def saved_plan(op, args, catalog):
         return selected, (
             "Review this dataset’s benchmarks",
             "Check each page. Compare only scores with the same nonempty comparison_group. "
-            "Report missing results separately. To estimate a new comparison without saving "
+            "Keep training_scores separate. Check settings with compare_models before ranking. "
+            "To estimate a new comparison without saving "
             "a copy, use plan_benchmark with dataset_id and names from list_endpoints.",
             "evals",
-            [("list_runs", {"kind": "benchmark", "dataset_id": args.dataset_id})],
+            [
+                (
+                    "list_runs",
+                    {
+                        "kind": "benchmark",
+                        "dataset_id": args.dataset_id,
+                        "include_checkpoints": True,
+                    },
+                )
+            ],
         )
 
     if report.get("evidence_kind") != "synthetic" and (

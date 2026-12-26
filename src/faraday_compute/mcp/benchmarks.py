@@ -5,12 +5,12 @@ from typing import ClassVar, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import TypeAdapter, model_validator
+from pydantic import Field, StrictBool, TypeAdapter, model_validator
 
 from ..environment_models import EnvironmentReview, development_only
 from ..environment_runs import ACTIVE
 from ..learning_models import Digest, Name
-from . import data, training
+from . import data, serving, training
 from .operator import Page, Problem, dollars, fields, money
 
 
@@ -39,6 +39,10 @@ class Benchmark(EnvironmentReview):
 class History(Page):
     kind: Literal["training", "benchmark", "recorded"]
     dataset_id: Digest | None = None
+    include_checkpoints: StrictBool = Field(
+        False,
+        description="Add recent training scores to the first dataset benchmark page.",
+    )
 
 
 class Compare(training.Run):
@@ -330,15 +334,81 @@ async def compare_results(op, args):
     )
 
 
+async def _checkpoint_history(op, dataset_id):
+    """Equal dataset IDs and counts alone cannot prove that two tests match."""
+    query = serving.Inventory(dataset_id=dataset_id, kind="causal-lm", limit=4)
+    inventory = await serving.list_models(op, query)
+    rows = []
+    seen = set()
+    cursor = inventory["next_cursor"]
+    if cursor is not None and (type(cursor) is not int or not 0 < cursor < 2**63):
+        raise Problem("Refresh checkpoint history in Studio.")
+    for model in inventory["items"]:
+        key = model["id"]
+        if (
+            model.get("kind") != query.kind
+            or UUID(key).hex != key
+            or key in seen
+            or len(rows) >= query.limit
+        ):
+            raise Problem("Refresh checkpoint history in Studio.")
+        seen.add(key)
+        row = fields(model, "id name base_model method created_at evaluation_run_id recheck_score")
+        grade = model["evaluation"]
+        passed, total = grade.get("passed"), grade.get("total")
+        row["original_evaluation"] = (
+            fields(grade, "metric passed total gate_passed")
+            if type(passed) is int
+            and type(total) is int
+            and 0 <= passed <= total
+            and total > 0
+            and isinstance(grade.get("gate_passed"), bool)
+            else None
+        )
+        rows.append(row)
+
+    scores = {
+        "items": rows,
+        "next_cursor": cursor,
+        "integrity_errors": inventory["integrity_errors"],
+    }
+    result = {"training_scores": scores}
+    if cursor is not None:
+        result["checkpoint_lookup"] = {
+            "tool": "list_models",
+            "arguments": {
+                "dataset_id": dataset_id,
+                "kind": query.kind,
+                "before": cursor,
+                "compute_target": op.target,
+            },
+        }
+    elif len(rows) == 2 and not scores["integrity_errors"]:
+        newest, older = rows
+        result["checkpoint_comparison"] = {
+            "tool": "compare_models",
+            "arguments": {
+                "baseline": older["id"],
+                "candidate": newest["id"],
+                "compute_target": op.target,
+            },
+        }
+    return result
+
+
 async def list_runs(op, args):
     """Find saved training jobs, benchmarks or recorded cloud training evidence.
     Recorded runs are read-only and cannot be served. For benchmarks pass dataset_id for all pages
     of model scores, latency, tokens and reviewed charges. Compare only matching non-null
     comparison_group values. For runs with warm-ups use measured_usd_per_correct to
     exclude warm-up requests, usd_per_correct to include them. Unknown is not free.
-    An empty first page includes a list_models lookup
-    for training evaluations. Use compare_models with latest=true for rechecks. No model calls.
+    Set include_checkpoints on the first dataset page for up to four checkpoint scores.
+    A recheck_score is independent. The original_evaluation stays empty for these runs.
+    Use compare_models to check settings before ranking. Use latest=true for rechecks.
+    An empty first page includes a list_models lookup. No model calls.
     """
+    if args.include_checkpoints and (not args.dataset_id or args.offset != 0):
+        raise Problem("Include checkpoints only on the first benchmark page for one dataset.")
     if args.dataset_id:
         if args.kind != "benchmark":
             raise Problem("Use the dataset filter with benchmark history.")
@@ -349,7 +419,8 @@ async def list_runs(op, args):
             raise Problem("Check the dataset history in Studio.")
         # Training evaluations live in the checkpoint inventory. Empty benchmark
         # history alone says nothing about the presence of graded checkpoints.
-        page.pop("checkpoint_lookup", None)
+        for key in ("checkpoint_lookup", "checkpoint_comparison", "training_scores"):
+            page.pop(key, None)
         if args.offset == 0 and page["items"] == [] and page["next_offset"] is None:
             page["checkpoint_lookup"] = {
                 "tool": "list_models",
@@ -359,6 +430,8 @@ async def list_runs(op, args):
                     "compute_target": op.target,
                 },
             }
+        if args.include_checkpoints:
+            page.update(await _checkpoint_history(op, args.dataset_id))
         return page
     if args.kind == "recorded":
         page = await op.request("training-records?limit=100")

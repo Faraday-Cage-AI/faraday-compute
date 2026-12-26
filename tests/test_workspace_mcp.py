@@ -274,6 +274,74 @@ def test_stdio_training_admission_binds_the_expanded_request(settings):
         asyncio.run(exercise())
 
 
+def test_dataset_checkpoint_history_keeps_scope_and_skips_partial_pairs():
+    from faraday_compute.mcp import benchmarks
+    from faraday_compute.mcp.operator import Problem
+
+    dataset = "a" * 64
+    history = benchmarks.History(kind="benchmark", dataset_id=dataset, include_checkpoints=True)
+    model = {
+        "id": "a" * 32,
+        "kind": "causal-lm",
+        "access": {"allowed": True},
+        "source": {"kind": "datasets", "id": dataset},
+        "training": {},
+        "serving": {},
+        "evaluation": {"passed": 3, "total": 2, "gate_passed": True, "secret": "discard"},
+    }
+    page = dict(
+        filters={"dataset_id": dataset, "kind": "causal-lm"},
+        items=[model, {**model, "id": "b" * 32}],
+        errors=[],
+        next_cursor=18,
+    )
+
+    class Operator:
+        target = "west"
+
+        async def request(self, path):
+            if path.startswith("trained-models?"):
+                assert "dataset_id=" + dataset in path and "limit=4" in path
+                return page
+            assert path.startswith(f"environments/datasets/{dataset}/benchmarks?")
+            return dict(
+                dataset_id=dataset,
+                items=[{}],
+                next_offset=None,
+                model_requests_made=0,
+                checkpoint_comparison={"tool": "unexpected"},
+                training_scores={"bad": True},
+            )
+
+    def fetch():
+        return asyncio.run(benchmarks.list_runs(Operator(), history))
+
+    result = fetch()
+    assert "checkpoint_comparison" not in result
+    assert result["training_scores"]["items"][0]["original_evaluation"] is None
+    assert "discard" not in str(result)
+    assert result["checkpoint_lookup"]["arguments"] == dict(
+        kind="causal-lm",
+        dataset_id=dataset,
+        compute_target="west",
+        before=18,
+    )
+    page.update(next_cursor=None, errors=[{}])
+    assert "checkpoint_comparison" not in fetch()
+    page["errors"] = []
+    assert fetch()["checkpoint_comparison"]["arguments"]["compute_target"] == "west"
+    for field in [
+        {"access": {"allowed": False}},
+        {"kind": "reward-model"},
+        {"id": "a" * 32},
+        {"serving_from": {"id": "a" * 32}},
+        {"source": {"kind": "datasets", "id": "f" * 64}},
+    ]:
+        page["items"][1] = {**model, "id": "b" * 32, **field}
+        with pytest.raises(Problem):
+            fetch()
+
+
 def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
     inference = InferenceService(settings)
     models = ["candidate", "reference"]
@@ -314,6 +382,14 @@ def test_stdio_bounded_comparison_reports_only_saved_aggregates(settings, wire):
             }
             assert not (await tool(client, lookup["tool"], **lookup["arguments"]))["items"]
             assert "checkpoint_lookup" not in await tool(client, "list_runs", **scope, offset=1)
+            assert "training_scores" not in history
+            included = await tool(client, "list_runs", **scope, include_checkpoints=True)
+            assert included["training_scores"] == dict(
+                items=[], integrity_errors=0, next_cursor=None
+            )
+            assert "checkpoint_comparison" not in included
+            for extra in (dict(kind="training"), dict(kind="benchmark"), dict(**scope, offset=1)):
+                await refused(client, "list_runs", **extra, include_checkpoints=True)
             args = dict(environment_id=env, models=models, max_cases=1, max_requests=2)
             await refused(client, "plan_benchmark", **args, personal_providers=["openai"])
             await refused(client, "plan_benchmark", **{**args, "max_requests": 1})

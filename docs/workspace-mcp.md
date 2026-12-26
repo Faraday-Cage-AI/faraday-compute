@@ -634,9 +634,16 @@ operator is too old to report the project, update it before retrying.
   `expected_profile_sha256` on the suggested `quote_training` call. In setup
   mode, verify the connection first. A missing or paused inference budget
   links to Budgets. Neither case offers a launch.
-* Comparison calls `list_runs` with `kind="benchmark"` and that dataset ID.
-  Page through the history. Compare results only inside the same nonempty
-  `comparison_group`. An empty history means no saved measurements.
+* Comparison calls `list_runs(kind="benchmark", dataset_id=…, include_checkpoints=true)`.
+  The first page shows up to four recent language model checkpoints in `training_scores`.
+  A checkpoint without an original score can have a verified `recheck_score`.
+  Its output limit applies to that recheck. The original remains ungraded. Pass `evaluation_run_id`
+  to `training_status` to inspect it. Follow `checkpoint_lookup` when there is a cursor.
+  With exactly two checkpoints, follow `checkpoint_comparison` to check the test settings
+  before comparing scores. These reads never start a model.
+  Standalone benchmark runs are separate. For later pages omit `include_checkpoints`
+  and pass `next_offset` as `offset`. Compare benchmark rows only within the same nonempty
+  `comparison_group`.
 
 ## Choose compute
 

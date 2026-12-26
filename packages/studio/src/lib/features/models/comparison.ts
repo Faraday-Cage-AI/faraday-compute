@@ -10,14 +10,18 @@ export function openModelComparison(studio: Studio, id = "", base = false) {
     showComparison(studio, base ? { id, base: "true" } : { id });
 }
 
-export function openDatasetCheckpoints(studio: Studio, dataset: string) {
+export function openDatasetCheckpoints(
+    studio: Studio,
+    dataset: string,
+    pair?: { id: string; candidate: string },
+) {
     if (!/^[a-f0-9]{64}$/.test(dataset)) return;
     studio.openDetail({
         key: "compare-models:dataset:" + dataset,
         title: "Compare checkpoints",
         label: "Dataset · " + dataset.slice(0, 10),
         view: "compare-models",
-        params: { dataset },
+        params: { dataset, ...pair },
     });
 }
 
@@ -115,11 +119,12 @@ export async function readChoices(
     studio: Studio,
     before: number | null,
     inventory?: Pick<ModelInventory, "query" | "filters">,
+    limit = 50,
 ) {
     const filters = { ...inventory?.filters, kind: "causal-lm" };
     const query = inventory?.query.trim() ?? "";
     const params = new URLSearchParams(filters);
-    params.set("limit", "50");
+    params.set("limit", String(limit));
     if (query) params.set("query", query);
     if (before) params.set("before", String(before));
     const data = await studio.api<Record<string, unknown>>(

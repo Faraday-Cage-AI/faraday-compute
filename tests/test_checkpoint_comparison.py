@@ -99,6 +99,22 @@ def test_two_receipts_on_same_tasks(aws_managed, stopped_model, monkeypatch, set
 
         async def check():
             async with stdio(api, settings) as client:
+                history = await tool(
+                    client,
+                    "list_runs",
+                    kind="benchmark",
+                    dataset_id=aws_managed[3].source.id,
+                    include_checkpoints=True,
+                )
+                assert history["items"] == [] and history["model_requests_made"] == 0
+                scores = history["training_scores"]["items"]
+                assert [s["id"] for s in scores] == [candidate, baseline]
+                assert [s["original_evaluation"]["gate_passed"] for s in scores] == [False, True]
+                handoff = history["checkpoint_comparison"]
+                assert handoff["tool"] == "compare_models"
+                compared = await tool(client, handoff["tool"], **handoff["arguments"])
+                assert compared["difference"] == result["difference"]
+
                 reply = await tool(client, "compare_models", baseline=candidate, candidate=baseline)
                 assert reply["difference"]["accuracy_points"] == 100
                 assert reply["baseline"] == result["candidate"]

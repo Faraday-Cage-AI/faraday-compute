@@ -90,7 +90,11 @@ function show(
     if (dataset) {
         h.studio.modelInventory.query = "unrelated";
         h.studio.modelInventory.filters = { owner: "mine" };
-        openDatasetCheckpoints(h.studio, dataset);
+        openDatasetCheckpoints(
+            h.studio,
+            dataset,
+            picked ? { id: picked[0], candidate: picked[1] } : undefined,
+        );
     } else if (picked) openInventoryComparison(h.studio, picked);
     else openModelComparison(h.studio, a.id);
     render(CompareModels, {
@@ -802,6 +806,26 @@ it("opens the two saved checkpoints for one version with the older one as baseli
     await expect.element(choose).toHaveValue(b.id);
     expect(h.studio.modelInventory.query).toBe("unrelated");
     expect(h.studio.modelInventory.filters).toEqual({ owner: "mine" });
+    expect(h.calls.map((c) => c.path)).toEqual([byDataset, bPath]);
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("keeps the two visible scores when a new checkpoint arrives before comparison", async () => {
+    const h = show(
+        (url) => {
+            if (url === byDataset)
+                return filtered([
+                    { ...c, source },
+                    { ...b, source },
+                    { ...a, source },
+                ]);
+            if (url === bPath) return response(200, report());
+        },
+        dataset,
+        [a.id, b.id],
+    );
+    await expect.element(page.getByText("-25 pp")).toBeVisible();
+    await expect.element(choose).toHaveValue(b.id);
     expect(h.calls.map((c) => c.path)).toEqual([byDataset, bPath]);
     expect(writesOf(h.calls)).toHaveLength(0);
 });

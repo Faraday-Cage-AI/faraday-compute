@@ -22,6 +22,7 @@ from .checkpoint_comparison import (
     compare_matched,
     compare_models,
     latest_recheck,
+    recheck_score,
 )
 from .db import DatabaseError
 from .evaluation_cases import evaluation_summary
@@ -271,7 +272,7 @@ class ModelInventory:
             storage["estimated_monthly_usd"] = format(Decimal(rate) * size / 2**30, "f")
         return storage
 
-    def _private_check(self, run, db):
+    def _private_check(self, run, db, dataset_scores):
         """A link to an independent grade or its original test. Never qualify the export."""
         if (
             run["phase"] != "failed"
@@ -281,8 +282,11 @@ class ModelInventory:
         # A separately approved serving retry has no automatic retry link on
         # its parent. Use the same validated child as the comparison API.
         if child := latest_recheck(self.runs, db, run):
-            self.runs.artifact_access(child, db=db)
-            return {"evaluation_run_id": child["id"]}
+            profile = self.runs.artifact_access(child, db=db)
+            result = {"evaluation_run_id": child["id"]}
+            if dataset_scores and run["result"].get("evaluation") is None:
+                result.update(recheck_score(self.runs, db, run, child, profile))
+            return result
         digest = capacity_test_digest(run)
         if not digest:
             return {}
@@ -297,7 +301,7 @@ class ModelInventory:
             }
         }
 
-    def describe(self, run, db, funding=None):
+    def describe(self, run, db, funding=None, *, dataset_scores=False):
         artifact = run["result"].get("artifact")
         if not artifact or run.get("serving_from", {}).get("evaluation_only") == "base":
             raise KeyError("No exported model is recorded for this run")
@@ -396,7 +400,7 @@ class ModelInventory:
             **({"metadata": metadata} if metadata and access["allowed"] else {}),
             "evaluation": evaluation,
             **({"capacity_retry": retry} if retry and not session_id else {}),
-            **(self._private_check(run, db) if storage and not session_id else {}),
+            **(self._private_check(run, db, dataset_scores) if storage and not session_id else {}),
             "original_startup_ms": recorded_startup_ms(run),
             "serving": self.serving(db, active, access["allowed"], funding),
             **({"serving_session": session_id} if session_id else {}),
@@ -477,7 +481,12 @@ class ModelInventory:
                 ).fetchall()
                 for row in rows:
                     try:
-                        item = self.describe(self.runs.journal.get(row["id"], db), db, funding)
+                        item = self.describe(
+                            self.runs.journal.get(row["id"], db),
+                            db,
+                            funding,
+                            dataset_scores=bool(dataset_id),
+                        )
                         if dataset_id and not matches_dataset(item, dataset_id):
                             continue
                         if scoped and any(
