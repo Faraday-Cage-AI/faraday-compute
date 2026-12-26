@@ -1,5 +1,6 @@
 <script lang="ts">
     import { onMount } from "svelte";
+    import { ApiError } from "#lib/api/errors.ts";
     import { SvelteURLSearchParams } from "svelte/reactivity";
     import { Button } from "#lib/components/ui/button/index.js";
     import AwsChargeCommands from "#lib/features/budgets/aws-charge-commands.svelte";
@@ -117,7 +118,6 @@
         const params = new SvelteURLSearchParams({
             after: String(after),
             limit: String(holdPageSize(review, selected)),
-            ...(review ? { review_stops: "true" } : {}),
             ...(review && !selected ? { group_by_profile: "true" } : {}),
             ...(selected ? { profile: selected } : {}),
             ...(name ? { project: name } : {}),
@@ -127,9 +127,22 @@
         const signal = controller.signal;
         loading = true;
         failed = false;
-        void studio
-            .api<Report>("/v1/workspace-budget/" + path + "?" + params, {
-                signal,
+        const base = "/v1/workspace-budget/" + path + "?" + params;
+        const read = (url: string) => studio.api<Report>(url, { signal });
+        void read(review ? base + "&review_stops=true" : base)
+            .catch((error: unknown) => {
+                // Older operators reject unknown fields and redact the field name.
+                // Drop only the optional hints, retaining the exact scope and cursor.
+                if (
+                    review &&
+                    !signal.aborted &&
+                    error instanceof ApiError &&
+                    error.status === 422 &&
+                    error.fields.length === 1 &&
+                    error.fields[0]?.type === "extra_forbidden"
+                )
+                    return read(base);
+                throw error;
             })
             .then((data) => {
                 if (signal.aborted) return;
