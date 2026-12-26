@@ -1434,6 +1434,12 @@ class ManagedRuns:
 
                 if recovery := ModelInventory(self).checkpoint_recovery(row, db):
                     run["checkpoint_recovery"] = recovery
+                    # Keep the provider failure as history. Its old retry advice
+                    # can contradict a completed check or a saved-model review.
+                    run["progress"]["reason"] = "AWS had no GPU for the original evaluation."
+                    run["next_action"] = (
+                        "view_recheck" if recovery["state"] == "graded" else recovery["state"]
+                    )
             synthetic = row.get("source", {}).get("evidence_kind") == "synthetic"
             if (
                 include_cases

@@ -141,7 +141,15 @@ def test_capacity_failure_only_allows_private_checkpoint_check(
         "evaluation_run_id": child,
         "recheck_score": item["recheck_score"],
     }
-    assert detail == original
+    assert detail == {
+        **original,
+        "progress": {
+            **original["progress"],
+            "reason": "AWS had no GPU for the original evaluation.",
+        },
+        "next_action": "view_recheck",
+    }
+    assert runs.get(parent) == original
     assert "checkpoint_recovery" not in runs.get(child, include_recovery=True)
     assert model_info(item)["recheck_score"] == item["recheck_score"]
     assert "recheck_score" not in model_info({**item, "evaluation_run_id": parent})
@@ -1183,7 +1191,9 @@ def test_capacity_retry_limited_original_traffic_after_fresh_grade(
     original = runs.journal.get(parent)
     saved = SavedServing(runs)
     limits = ModelInventory(runs).get(parent)["capacity_retry"]
-    assert runs.get(parent, include_recovery=True)["checkpoint_recovery"] == {
+    detail = runs.get(parent, include_recovery=True)
+    assert detail["next_action"] == "review_retry"
+    assert detail["checkpoint_recovery"] == {
         "parent_run_id": parent,
         "state": "review_retry",
     }

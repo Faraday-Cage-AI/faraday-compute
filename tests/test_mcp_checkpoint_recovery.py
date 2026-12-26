@@ -43,6 +43,8 @@ def test_account_follows_a_separate_grade_and_loses_it_with_consent(
                 return await read(reader, call["tool"], **call["arguments"])
 
             first = await status()
+            assert first["next_action"] == "review_evaluation"
+            assert first["reason"] == "AWS had no GPU for the original evaluation."
             pending = first.pop("checkpoint_recovery")
             assert pending == {
                 "state": "review_evaluation",
@@ -50,7 +52,10 @@ def test_account_follows_a_separate_grade_and_loses_it_with_consent(
             }
             assert not cloud.calls
             child = start(runs, parent, "checkpoint")
-            assert "checkpoint_recovery" not in await status()
+            without_receipt = await status()
+            assert "checkpoint_recovery" not in without_receipt
+            assert without_receipt["next_action"] == "inspect_failure"
+            assert without_receipt["phase"] == "failed"
             _, endpoint = evaluating(
                 aws_managed, monkeypatch, True, prepared=(runs.journal.get(child), None)
             )
@@ -62,7 +67,8 @@ def test_account_follows_a_separate_grade_and_loses_it_with_consent(
             cloud.calls.clear()
             original = await status()
             recovery = original.pop("checkpoint_recovery")
-            assert original == first and original["phase"] == "failed"
+            assert original == {**first, "next_action": "view_recheck"}
+            assert original["phase"] == "failed"
             assert not original["evaluation"]
             assert recovery["state"] == "graded"
             assert recovery["evaluation_run_id"] == child
@@ -87,7 +93,7 @@ def test_account_follows_a_separate_grade_and_loses_it_with_consent(
                     return allow(run, **kwargs)
 
                 monkeypatch.setattr(runs, "artifact_access", revoked)
-                assert await status() == first
+                assert await status() == without_receipt
             assert not cloud.calls
         finally:
             await reader.close()

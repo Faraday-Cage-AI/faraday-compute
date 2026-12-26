@@ -651,7 +651,8 @@ Call `training_status` with the original run ID. A failed run can have saved
 weights even when AWS could not allocate the evaluation GPU. Check
 `checkpoint_recovery` before proposing another training job.
 
-* For `graded`, follow `check_result` to open the independent evaluation.
+* For `graded`, `next_action` is `view_recheck`. Follow `check_result`
+  to open the independent evaluation.
   Report its passed count, total, gate and output limit as a recheck.
   The original evaluation stays empty, and the recheck does not authorize serving.
 * For `review_evaluation` or `review_retry`, follow `review_model` to inspect
