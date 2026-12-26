@@ -55,6 +55,10 @@ type Plan struct {
 	// MaxTrainingUSD is the most the run may spend. It is held in full at
 	// admission and stays held until a measured charge settles it.
 	MaxTrainingUSD string `json:"max_training_usd"`
+	// The approved storage ceiling and its monthly allowance are separate
+	// from compute. Omit zeroes to preserve digests for unarchived runs.
+	ArchiveBytes        int64 `json:"archive_bytes,omitempty"`
+	ArchiveReserveMicro int64 `json:"archive_reserve_micro,omitempty"`
 	// DeadlineSeconds bounds training from admission. The provider contract
 	// carries the resulting deadline, so it is fixed once.
 	DeadlineSeconds int `json:"deadline_seconds"`
@@ -134,6 +138,8 @@ func (p Plan) Check() (holdMicro int64, err error) {
 		return 0, errors.New("plan needs a compute profile name")
 	case !p.Target.Valid():
 		return 0, fmt.Errorf("compute target %q is not supported", p.Target)
+	case p.ArchiveBytes < 0 || p.ArchiveBytes > 64<<30 || p.ArchiveReserveMicro < 0 || (p.ArchiveBytes == 0 && p.ArchiveReserveMicro != 0):
+		return 0, errors.New("invalid checkpoint storage allowance")
 	case p.DeadlineSeconds < 1 || p.DeadlineSeconds > maxDeadline:
 		return 0, fmt.Errorf("deadline_seconds must be between 1 and %d", maxDeadline)
 	case p.Resource.Kind == "" || len(p.Resource.Kind) > 64:

@@ -135,6 +135,26 @@ func TestPublishesAPrivateVerifiedArchive(t *testing.T) {
 	}
 }
 
+func TestArchiveRejectsStoredObjectsAboveTheLimit(t *testing.T) {
+	w := newWorld(t)
+	out := newOutput(t, w)
+	a := out.archiver(w.store)
+	a.MaxBytes = 1
+	if _, err := a.Archive(t.Context(), w.order, out.art); !errors.Is(err, ErrArchive) {
+		t.Fatalf("expected size error, got %v", err)
+	}
+	if info, err := w.store.Head(t.Context(), ArchiveKey(runID, out.art.SHA256)); err != nil || info != nil {
+		t.Fatalf("oversize archive should not have been written: %v, %v", info, err)
+	}
+	a.MaxBytes = 0
+	existing, err := a.Archive(t.Context(), w.order, out.art)
+	must(t, err)
+	a.MaxBytes = existing.Bytes - 1
+	if _, err := a.Archive(t.Context(), w.order, out.art); !errors.Is(err, ErrArchive) {
+		t.Fatalf("reused oversized object: %v", err)
+	}
+}
+
 func TestTheSameCheckpointMakesTheSameArchive(t *testing.T) {
 	w := newWorld(t)
 	out := newOutput(t, w)

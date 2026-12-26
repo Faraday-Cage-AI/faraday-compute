@@ -267,7 +267,8 @@ func (e *e2e) plan() runs.Plan {
 	bind, _ := json.Marshal(map[string]any{"method": "sft", "dataset_sha256": e.dataset, "base_model_sha256": e.model, "max_steps": 10})
 	spec := `{"ResourceConfig":{"InstanceType":"ml.g6.xlarge","InstanceCount":1},"StoppingCondition":{"MaxRuntimeInSeconds":200,"MaxPendingTimeInSeconds":60}}`
 	return runs.Plan{
-		Project: "alpha", Profile: "gpu", Target: compute.SageMaker, MaxTrainingUSD: "5.00", DeadlineSeconds: 300,
+		ArchiveBytes: e.o.Archiver.MaxStoredBytes(),
+		Project:      "alpha", Profile: "gpu", Target: compute.SageMaker, MaxTrainingUSD: "5.00", DeadlineSeconds: 300,
 		Binding: bind, Resource: runs.Resource{Kind: compute.TrainingJob, Spec: json.RawMessage(spec)},
 	}
 }
@@ -465,6 +466,9 @@ func TestManagedRunFromAdmissionToPublishedCheckpoint(t *testing.T) {
 	if e.resultText(o.ID, "artifact,archive,sha256") != info.SHA256 {
 		t.Fatal("the recorded archive digest is not the stored object's digest")
 	}
+	if e.count(`SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND project='alpha' AND bytes=$2 AND verified=1`, o.ID, info.Bytes) != 1 {
+		t.Fatal("the verified archive must replace its reservation with the actual stored size")
+	}
 	if n := e.count(`SELECT count(*) FROM run_checkpoints WHERE run_id=$1`, o.ID); n != 1 {
 		t.Fatalf("checkpoints registered = %d", n)
 	}
@@ -479,6 +483,40 @@ func TestManagedRunFromAdmissionToPublishedCheckpoint(t *testing.T) {
 	}
 	if err := e.o.Reconcile(t.Context(), o.ID, 1_500_000, "invoice-123", "tester"); !errors.Is(err, runs.ErrSettled) {
 		t.Fatalf("second reconcile = %v, want ErrSettled", err)
+	}
+}
+
+func TestChangedArchiveConfigurationStopsBeforeCompute(t *testing.T) {
+	e := newE2E(t)
+	o := e.admit("storage-changed")
+	e.o.Archiver = nil
+	e.run("w1")
+	e.wait(o.ID, runs.Failed)
+	if len(e.order()) != 0 || e.count(`SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND bytes=0 AND verified=0`, o.ID) != 1 {
+		t.Fatal("changed storage must stop before dispatch and release unused space")
+	}
+}
+
+func TestCrashAfterUploadReusesTheReservation(t *testing.T) {
+	e := newE2E(t)
+	var once sync.Once
+	e.o.Fault = func(point string) error {
+		var err error
+		if point == "after_archive" {
+			once.Do(func() { err = errors.New("worker stopped before committing the checkpoint") })
+		}
+		return err
+	}
+	e.run("w1")
+	o := e.admit("archive-restart")
+	o = e.wait(o.ID, runs.Training)
+	e.finish(o)
+	e.wait(o.ID, runs.ArtifactReady)
+	if e.count(`SELECT count(*) FROM managed_events WHERE run_id=$1 AND action='archive_started'`, o.ID) != 1 ||
+		e.count(`SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND verified=1 AND bytes>0 AND bytes<$2`, o.ID, o.Plan.ArchiveBytes) != 1 ||
+		e.count(`SELECT count(*) FROM run_checkpoints WHERE run_id=$1`, o.ID) != 1 ||
+		e.created(o.ID, compute.TrainingJob) != 1 {
+		t.Fatal("worker retry must reuse the existing upload, storage reservation and training job")
 	}
 }
 
@@ -615,6 +653,9 @@ func TestArchiveThatCannotBePublishedRegistersNoCheckpoint(t *testing.T) {
 	o = e.wait(o.ID, runs.Training)
 	e.finish(o)
 	o = e.wait(o.ID, runs.Failed)
+	if e.count(`SELECT count(*) FROM managed_archive_holds WHERE run_id=$1 AND bytes=$2 AND verified=0`, o.ID, o.Plan.ArchiveBytes) != 1 {
+		t.Fatal("uncertain publication must keep the pending archive allowance")
+	}
 	if n := e.count(`SELECT count(*) FROM run_checkpoints WHERE run_id=$1`, o.ID); n != 0 {
 		t.Fatalf("checkpoints = %d", n)
 	}

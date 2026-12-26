@@ -282,7 +282,14 @@ func (o *Orchestrator) Admit(ctx context.Context, r Request) (order Order, creat
 				return err
 			}
 		}
-		if err := o.Budget.RequireFunds(ctx, q, map[string]int64{r.Plan.Project: hold}, 0); err != nil {
+		allowance, err := o.Budget.ArchiveAllowance(ctx, q, r.Plan.ArchiveBytes)
+		if err != nil {
+			return err
+		}
+		if r.Plan.ArchiveBytes != ArchiveLimit(o.Archiver) || r.Plan.ArchiveReserveMicro != allowance {
+			return ErrChanged
+		}
+		if err := o.Budget.RequireFunds(ctx, q, map[string]int64{r.Plan.Project: hold}, r.Plan.ArchiveBytes); err != nil {
 			return err
 		}
 		order, err = scanOrder(q.QueryRow(ctx, `
@@ -295,6 +302,13 @@ func (o *Orchestrator) Admit(ctx context.Context, r Request) (order Order, creat
 		if _, err := q.Exec(ctx, `
 			INSERT INTO managed_compute_holds (run_id, stage, reserved_micro, held_micro, charge_micro, revision)
 			VALUES ($1, $2, $3, $3, NULL, 0)`, id, Stage, hold); err != nil {
+			return err
+		}
+		// Both operators require a storage record for every training hold,
+		// including runs configured to store zero bytes.
+		if _, err := q.Exec(ctx, `
+			INSERT INTO managed_archive_holds (run_id, project, bytes, verified)
+			VALUES ($1, $2, $3, 0)`, id, r.Plan.Project, r.Plan.ArchiveBytes); err != nil {
 			return err
 		}
 		if err := event(ctx, q, id, "submitted", by, map[string]any{"digest": digest, "reserved_usd": budget.Dollars(hold)}); err != nil {
