@@ -385,3 +385,68 @@ it("keeps the request ID across a failed read and requires a separate action for
     await expect.element(button("Review 10%")).not.toBeInTheDocument();
     expect(test.requests).toHaveLength(1);
 });
+
+function withAppIssue() {
+    const { h, original, stage } = open();
+    const id = "19a95dac-4500-4871-93a2-49a811d59778";
+    let missing = "candidate";
+    let percent = 0;
+    h.route = (url, opts) => {
+        expect(url).toBe(root);
+        expect(opts.body).toBeUndefined();
+        return response(200, {
+            digest: original.digest,
+            revision: 2,
+            enabled: true,
+            observed: { ...stage, percent },
+            application_access: {
+                checked: 1,
+                issues: missing ? [{ id, name: "receiving-app", missing }] : [],
+            },
+            attempts: [],
+            health: { blockers: [], needs_review: [], metrics: {} },
+        });
+    };
+    return {
+        h,
+        id,
+        update: (value: string, split: number) => {
+            missing = value;
+            percent = split;
+        },
+    };
+}
+
+it("checks prior grants even after a passing shadow result without blocking recovery", async () => {
+    const { h, update } = withAppIssue();
+    await button("Review candidates").click();
+    await expect
+        .element(page.getByText("Fix access before moving traffic"))
+        .toBeVisible();
+    await page.getByLabelText("Reason for change").fill("Check applications");
+    await expect.element(button("Review 10%")).toBeDisabled();
+    await expect.element(button("Review rollback")).toBeEnabled();
+    await expect.element(page.getByLabelText("Approved prompt")).toBeVisible();
+    update("", 0);
+    await button("Refresh release").click();
+    await expect.element(button("Review 10%")).toBeEnabled();
+    await expect.element(page.getByText(/1 grant covers/)).toBeVisible();
+    update("baseline", 10);
+    await button("Refresh release").click();
+    await expect.element(button("Review 50%")).toBeDisabled();
+    update("baseline", 50);
+    await button("Refresh release").click();
+    await expect.element(button("Review 100%")).toBeEnabled();
+    await expect
+        .element(page.getByText("Check access before rollback"))
+        .toBeVisible();
+    expect(h.calls.every((req) => req.options.method !== "POST")).toBe(true);
+});
+
+it("opens the exact affected grant without editing permissions", async () => {
+    const { h, id } = withAppIssue();
+    await button("Review candidates").click();
+    await button("Review access for receiving-app").click();
+    expect(h.studio.detail?.params?.id).toBe(id);
+    expect(h.calls.every((req) => req.options.method !== "POST")).toBe(true);
+});

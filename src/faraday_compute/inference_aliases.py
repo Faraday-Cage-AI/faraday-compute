@@ -9,6 +9,7 @@ from typing import Annotated
 
 from pydantic import Field, TypeAdapter
 
+from . import rollout_access
 from .inference_funding import FundingPreview, monthly_message
 from .inference_models import InferenceError
 from .learning_models import Contract, Name
@@ -135,6 +136,10 @@ class InferenceAliases:
         # A split may be resumed after a pause. Both lanes must still work,
         # but only one receives each request, with the same project and hold.
         self._canary(db, record)
+        if (stage := record.get("rollout")) and stage["percent"]:
+            access = rollout_access.check(db, self.inference.credentials, record, stage)
+            if access.summary(stage["percent"])["blocked"]:
+                raise rollout_access.AccessBlocked()
         funding.require_monthly(config["project"], config["reserve_per_request_usd"])
         return target
 

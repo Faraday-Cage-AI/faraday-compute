@@ -49,7 +49,29 @@ export interface Attempt {
     desired: Stage & { action: Action; reason: string; final: boolean };
     outcome: { revision?: number; reason?: string } | null;
 }
+export interface ApplicationAccess {
+    checked: number;
+    issues: {
+        id: string;
+        name: string | null;
+        missing: "baseline" | "candidate" | "both" | "unverified";
+    }[];
+}
+
+export function blocksAdvance(
+    access: ApplicationAccess | null | undefined,
+    percent: number,
+) {
+    // At 50% the next step sends every request to the candidate.
+    return (
+        access?.issues.some(
+            (issue) => issue.missing !== "baseline" || percent < 50,
+        ) ?? false
+    );
+}
+
 export interface Release {
+    application_access?: ApplicationAccess | null;
     monthly_blocker?: "workspace" | "project" | "unavailable" | null;
     shadow_check?: ShadowReceipt | null;
     recent_shadow_checks?: ShadowReceipt[];
@@ -74,6 +96,7 @@ export interface Proposal {
     policy?: Criteria;
 }
 export interface Preview {
+    application_access?: ApplicationAccess | null;
     desired: Attempt["desired"];
     approval_sha256: string;
 }

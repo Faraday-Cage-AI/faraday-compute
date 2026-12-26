@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import ConfigDict, Field, model_serializer, model_validator
 
-from . import rollout_evidence, rollout_health
+from . import rollout_access, rollout_evidence, rollout_health
 from .inference_aliases import Reason
 from .inference_funding import FundingPreview, RouteFundingBlocked
 from .inference_models import ChatRequest, InferenceError
@@ -160,6 +160,11 @@ class Rollouts:
                 enabled=current["enabled"],
                 endpoint=current["endpoint"],
                 observed=stage,
+                application_access=rollout_access.check(
+                    db, self.service.credentials, current, stage
+                )
+                if stage
+                else None,
                 monthly_blocker=FundingPreview(db).monthly_block(
                     current["project"], stage["baseline"]["reserve_usd"]
                 )
@@ -247,6 +252,13 @@ class Rollouts:
         # Rollback must remain independent of the candidate's own availability.
         FundingPreview(db).require_monthly(current["project"], target["baseline"]["reserve_usd"])
         percent = stage["percent"] if stage else (0 if body.action == "rollback" else 100)
+        # This set can change while SageMaker is being checked. Recompute it
+        # inside the final admission lock without persisting identities in approvals.
+        access = None
+        if body.action != "rollback":
+            access = rollout_access.check(db, self.service.credentials, current, target)
+            if body.action == "advance" and access.summary(percent)["blocked"]:
+                raise rollout_access.AccessBlocked()
         desired = dict(
             action=body.action,
             reason=body.reason,
@@ -262,7 +274,10 @@ class Rollouts:
         # Live counts can change during review. Bind the limit and fixed evidence,
         # then recompute the whole gate under the admission lock at commit.
         digest = content_digest([current["digest"], actor, self.member, desired])
-        return dict(approval_sha256=digest, desired=desired, health=health), current, stage, configs
+        plan = dict(
+            approval_sha256=digest, desired=desired, health=health, application_access=access
+        )
+        return plan, current, stage, configs
 
     def preview(self, name, body, actor):
         with self.store.connection() as db:
@@ -338,7 +353,7 @@ class Rollouts:
     @staticmethod
     def _fail(db, identifier, error):
         reason = "Verification failed. Check access, deployment, health and capacity."
-        if isinstance(error, RouteFundingBlocked):
+        if isinstance(error, (RouteFundingBlocked, rollout_access.AccessBlocked)):
             reason = str(error)
         db.execute(
             "UPDATE rollout_attempts SET status='failed',outcome=? "
