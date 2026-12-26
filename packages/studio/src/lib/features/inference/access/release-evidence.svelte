@@ -24,11 +24,16 @@
                 {percent(item.score)} · {item.metric} · {item.total} held-out tasks
             </p>
             <p>
-                Lease ends {timestamp(item.lease_expires_at * 1000)} · ${item.reserve_usd}
+                {#if item.lease_expires_at != null}Lease ends {timestamp(
+                        item.lease_expires_at * 1000,
+                    )} ·
+                {/if} ${item.reserve_usd}
                 held per request
             </p>
             {#each [["Artifact", item.artifact_sha256], ["Weights", item.weights_sha256], ["Dataset", item.dataset_sha256], ["Benchmark", item.benchmark_sha256], ["Policy", item.policy_sha256], ["Deployment", item.deployment_sha256], ["Endpoint", item.endpoint_digest], ["Budget", item.budget_digest]] as pair (pair[0])}
-                <span>{pair[0]} · <code>{pair[1]}</code></span>
+                {#if pair[1]}<span>
+                        {pair[0]} · <code>{pair[1]}</code>
+                    </span>{/if}
             {/each}
         </div>
     {/each}

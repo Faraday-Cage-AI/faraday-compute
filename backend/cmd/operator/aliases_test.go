@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -92,7 +93,13 @@ func TestAliasChanges(t *testing.T) {
 
 func reviewedEndpoint(t *testing.T, f *inferenceFixture, name string, n int) *fakeUpstream {
 	t.Helper()
-	up := newFake(t, okReply)
+	up := newFake(t, func(w http.ResponseWriter, r *http.Request, body string) {
+		if strings.Contains(body, "simulate failure") {
+			w.WriteHeader(503)
+			return
+		}
+		okReply(w, r, body)
+	})
 	artifact, run := fmt.Sprintf("%064x", n), fmt.Sprintf("%032x", n)
 	f.register(t, up.URL, endpointOptions{name: name, budget: "alpha", edit: func(config string) string { return strings.Replace(config, "r1", artifact, 1) }})
 	ctx := t.Context()
@@ -145,7 +152,7 @@ func TestAliasRelease(t *testing.T) {
 		b := object{"id": uuid(i + 1), "action": "advance", "reason": "reviewed", "expected_digest": current["digest"]}
 		if i == 0 {
 			b["action"], b["endpoint"] = "shadow", "next"
-			b["policy"] = object{"min_samples": 1, "min_score": 0.9, "max_error_rate": 0, "max_p95_ms": 10000, "max_service_p95_ms": 20000}
+			b["policy"] = object{"min_samples": 1, "min_score": 0.9, "max_error_rate": 0.5, "max_p95_ms": 10000, "max_service_p95_ms": 20000}
 		}
 		if i == 4 {
 			b["action"] = "rollback"
@@ -188,6 +195,8 @@ func TestAliasRelease(t *testing.T) {
 				t.Fatal("shadow failed")
 			}
 			post("shadow", check, 409)
+			check["id"], check["prompt"] = uuid(51), "simulate failure"
+			post("shadow", check, 502)
 		} else {
 			n := []int{0, 23, 5, 4}[i]
 			traffic(n, "next")
@@ -206,7 +215,7 @@ func TestAliasRelease(t *testing.T) {
 			t.Fatal(status)
 		}
 	}
-	if base.calls.Load() != 4 || candidate.calls.Load() != 4 {
+	if base.calls.Load() != 4 || candidate.calls.Load() != 5 {
 		t.Fatal(base.calls.Load(), candidate.calls.Load())
 	}
 	receipt := obj(f.call("GET", releasePath+"?shadow_request_id="+uuid(50), "", 200))

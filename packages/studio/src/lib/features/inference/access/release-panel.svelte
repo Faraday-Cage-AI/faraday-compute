@@ -159,8 +159,13 @@
             choices = aliasTargets(endpoints, alias).filter(
                 (e) =>
                     e.config.name !== alias.endpoint &&
-                    e.config.name.startsWith("managed-") &&
-                    e.config.aws?.service === "sagemaker" &&
+                    (state.checkpoint_rollouts
+                        ? !e.config.aws &&
+                          !e.config.shipment_policy &&
+                          e.config.tool_calling === "disabled" &&
+                          /^[a-f0-9]{64}$/.test(e.config.model_revision ?? "")
+                        : e.config.name.startsWith("managed-") &&
+                          e.config.aws?.service === "sagemaker") &&
                     !e.config.trace &&
                     e.budget?.enabled &&
                     e.budget.can_dispatch,
@@ -455,8 +460,13 @@
                 </div>
             {:else if !stage && !choices.length}
                 <p>
-                    Start a second managed SageMaker model in this project with
-                    the same approved data, limits and request hold.
+                    {#if record?.checkpoint_rollouts}
+                        Register a second HTTP endpoint in this project with a
+                        promoted checkpoint digest as its model revision.
+                    {:else}
+                        Start a second managed SageMaker model in this project
+                        with the same approved data, limits and request hold.
+                    {/if}
                 </p>
             {:else}
                 {#if stage && stage.percent === 0 && !awaitingReceipt && !fundingIssue}

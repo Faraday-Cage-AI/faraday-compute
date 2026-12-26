@@ -21,7 +21,11 @@ const review = async () => {
     await page.getByLabelText("Reason for change").fill("Operator check");
     await button("Review shadow stage").click();
 };
-function open(health: Release["health"] = null, dropServerLimit = false) {
+function open(
+    health: Release["health"] = null,
+    dropServerLimit = false,
+    checkpoint = false,
+) {
     const h = connectHarness(createHarness(), { workspace_role: "operator" });
     const original = alias();
     let active = true;
@@ -45,7 +49,13 @@ function open(health: Release["health"] = null, dropServerLimit = false) {
         },
     };
     const destination = endpoint({
-        config: { name: candidate, aws: { service: "sagemaker" } },
+        config: checkpoint
+            ? {
+                  name: "http-next",
+                  model_revision: "a".repeat(64),
+                  tool_calling: "disabled",
+              }
+            : { name: candidate, aws: { service: "sagemaker" } },
     });
     const digest = "d".repeat(64);
     h.route = (url, opts) => {
@@ -53,6 +63,7 @@ function open(health: Release["health"] = null, dropServerLimit = false) {
             return response(200, [destination]);
         if (url === root)
             return response(200, {
+                checkpoint_rollouts: checkpoint,
                 digest: original.digest,
                 revision: confirmed ? 2 : 1,
                 enabled: true,
@@ -384,4 +395,14 @@ it("keeps the request ID across a failed read and requires a separate action for
     await button("Refresh release").click();
     await expect.element(button("Review 10%")).not.toBeInTheDocument();
     expect(test.requests).toHaveLength(1);
+});
+
+it("previews pinned HTTP checkpoints on the Go operator", async () => {
+    const { writes } = open(null, false, true);
+    await button("Review candidates").click();
+    await page.getByLabelText("Candidate model").selectOptions("http-next");
+    await page.getByLabelText("Reason for change").fill("Reviewed checkpoint");
+    await button("Review shadow stage").click();
+    await expect.element(button("Approve and start shadow")).toBeVisible();
+    expect(writes[0]?.endpoint).toBe("http-next");
 });

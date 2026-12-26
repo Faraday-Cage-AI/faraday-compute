@@ -101,7 +101,7 @@ func (s *aliasStore) health(stage object) (object, error) {
 }
 
 func (s *aliasStore) status(record object, request string) (object, error) {
-	out := object{"recent_shadow_checks": []object{}, "shadow_check": nil, "observed": record["rollout"], "health": nil, "monthly_blocker": nil}
+	out := object{"checkpoint_rollouts": true, "recent_shadow_checks": []object{}, "shadow_check": nil, "observed": record["rollout"], "health": nil, "monthly_blocker": nil}
 	for _, k := range []string{"name", "digest", "revision", "enabled", "endpoint"} {
 		out[k] = record[k]
 	}

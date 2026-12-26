@@ -689,6 +689,7 @@ func (a *api) completeOnce(ctx context.Context, ws workspace, call *chatCall, ch
 		}
 		return nil, "", err
 	}
+	run.serviceStart = serviceStart
 	// A caller that disconnects cannot cancel a provider call that is already
 	// admitted: it runs to a recorded outcome.
 	detached := context.WithoutCancel(ctx)
@@ -710,7 +711,6 @@ func (a *api) completeOnce(ctx context.Context, ws workspace, call *chatCall, ch
 		}
 		return nil, "", infErr(502, "The model request did not return a valid response. Usage may be unknown; no automatic retry was made.", code).withID(call.id)
 	}
-	run.serviceStart = serviceStart
 	record, err := run.finish(detached, done, started, nil)
 	if err != nil {
 		return nil, "", err
@@ -926,6 +926,7 @@ func streamErrorName(err error) string {
 }
 
 func (a *api) chatStream(w http.ResponseWriter, r *http.Request, ws workspace, call *chatCall) {
+	serviceStart := time.Now()
 	ctx := r.Context()
 	req, alias, err := a.route(ctx, ws, call)
 	if err == nil && call.p.method == "inference_credential" {
@@ -961,6 +962,7 @@ func (a *api) chatStream(w http.ResponseWriter, r *http.Request, ws workspace, c
 		inferenceFailure(w, err)
 		return
 	}
+	run.serviceStart = serviceStart
 	run.release = release
 	detached := context.WithoutCancel(ctx)
 	s := &streamSession{

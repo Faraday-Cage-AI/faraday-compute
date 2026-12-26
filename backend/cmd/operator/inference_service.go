@@ -668,6 +668,10 @@ func (r *admitted) settle(ctx context.Context, q database.Queries, cost string, 
 			status, _ = f.value.(string)
 		}
 	}
+	// All terminal outcomes contribute to the release latency gate.
+	if r.alias != nil && r.alias.rollout && !r.serviceStart.IsZero() {
+		body.set("service_ms", elapsed(r.serviceStart))
+	}
 	body.set("finished_at", timestamp(time.Now()))
 	if _, err := q.Exec(ctx, "UPDATE inference_requests SET status=$1, body=$2 WHERE id=$3", status, pyDumps(body), r.id); err != nil {
 		return err
@@ -724,12 +728,6 @@ func (r *admitted) finish(ctx context.Context, done *completion, started time.Ti
 	}
 	detail.set("token_cost_basis", basis)
 	detail.set("elapsed_ms", elapsed(started))
-	if r.alias != nil && r.alias.rollout {
-		if r.serviceStart.IsZero() {
-			r.serviceStart = started
-		}
-		detail.set("service_ms", elapsed(r.serviceStart))
-	}
 	detail.set("finish_reason", nilIfEmpty(done.finishReason))
 	detail.set("provider_request_id", nilIfEmpty(done.requestID))
 	detail.set("response_model", nilIfEmpty(done.responseModel))
