@@ -860,3 +860,76 @@ checks the shared records using Python. The six remaining operations in these
 groups are capability creation and ZIP export, load-test list and detail, and
 policy and scorecard creation. Python still serves those operations. No route
 has been retired. Invalid bodies can return a generic 422 detail in Go.
+
+### Checkpoint benchmarks
+
+Run these trusted commands with the Go operator binary. The manifest comes
+from the operator who reviewed the checkpoint, environment and test data.
+Keep that file under the same access controls as release policy. Never
+accept a threshold, model digest or manifest from an inference client.
+
+```json
+{
+  "RunID": "<run_checkpoints.run_id>",
+  "ArtifactSHA256": "<candidate artifact digest>",
+  "BaselineSHA256": "<baseline artifact digest>",
+  "Rules": {
+    "TestSHA256": "<SHA-256 of the held-out JSONL file>",
+    "Metric": "exact_match",
+    "MinScore": 0.9
+  },
+  "HarborDatasetSHA256": "<digest of test.tasks.jsonl>",
+  "Harbor": {
+    "v": 1,
+    "kind": "harbor_check",
+    "inputs": {"split": "test", "task_ids": ["<task id>"]},
+    "artifacts": [{
+      "kind": "environments",
+      "id": "<environment digest>",
+      "files": {"test.tasks.jsonl": "<digest of test.tasks.jsonl>"}
+    }]
+  }
+}
+```
+
+Replace the example files map with the environment's reviewed file map.
+Set `FARADAY_BENCHMARK_DATA` to a JSONL file containing string fields
+`id`, `input` and `expected`. Both models see the same first 10,000 cases
+or the entire file when smaller. The digest covers the whole file.
+Set `FARADAY_DATABASE_URL` and optionally `FARADAY_BENCHMARK_SCHEMA`
+(default `home`). Plan works offline.
+
+```sh
+operator benchmark plan manifest.json
+operator benchmark start manifest.json
+operator benchmark inspect manifest.json JOB_ID
+operator benchmark stop manifest.json JOB_ID
+operator benchmark resume manifest.json JOB_ID
+operator benchmark worker manifest.json
+```
+
+Run the long-lived worker separately with the same manifest and data.
+It needs an absolute `FARADAY_DATA_DIR`, `FARADAY_TENANT`, a Python
+environment on PATH with the Harbor extra, and `FARADAY_BENCHMARK_ENDPOINT`
+pointing to a trusted chat completions gateway. Use a private endpoint
+authorized for held-out data. The gateway must resolve and return the exact
+model SHA-256 and honor Idempotency-Key across worker loss. The worker
+reclaims expired leases automatically. Explicit resume creates a new job
+from the last canceled or failed attempt and reruns the pinned inputs.
+
+Inspect the job's Result and Reasons. A succeeded job can contain a failed
+evaluation. Harbor checks environment tasks without model calls. The Go
+worker scores both models, rejects baseline errors and regressions, and
+records candidate evidence in the same transaction that completes the job.
+
+```sh
+operator benchmark promote manifest.json
+operator benchmark release-check manifest.json
+```
+
+The release check is a diagnostic snapshot. Sharing and serving writers
+must call `evaluation.Benchmark.RequireRelease(ctx, q)` with the current
+approved manifest inside the same workspace write transaction as the
+mutation. Starting another attempt immediately blocks prior evidence.
+Existing checkpoint promotions are immutable, so a superseded promotion
+cannot be replaced on the same run.

@@ -217,16 +217,7 @@ func Promote(ctx context.Context, q database.Queries, runID, evaluationID string
 	if err != nil {
 		return Promotion{}, false, err
 	}
-	var p Promotion
-	err = q.QueryRow(ctx, `SELECT run_id, artifact_sha256, evaluation_id, promoted_by, promoted_at FROM checkpoint_promotions WHERE run_id = $1`, runID).
-		Scan(&p.RunID, &p.ArtifactSHA256, &p.EvaluationID, &p.PromotedBy, &p.PromotedAt)
-	switch {
-	case err == nil:
-		if p.EvaluationID != evaluationID {
-			return Promotion{}, false, ErrAlreadyPromoted
-		}
-		return p, false, nil
-	case !errors.Is(err, pgx.ErrNoRows):
+	if err := benchmarkEvidence(ctx, q, e, ""); err != nil {
 		return Promotion{}, false, err
 	}
 	if !e.Report.Passing() {
@@ -241,6 +232,18 @@ func Promote(ctx context.Context, q database.Queries, runID, evaluationID string
 	}
 	if newest != e.Seq {
 		return Promotion{}, false, ErrSuperseded
+	}
+	var p Promotion
+	err = q.QueryRow(ctx, `SELECT run_id, artifact_sha256, evaluation_id, promoted_by, promoted_at FROM checkpoint_promotions WHERE run_id = $1`, runID).
+		Scan(&p.RunID, &p.ArtifactSHA256, &p.EvaluationID, &p.PromotedBy, &p.PromotedAt)
+	switch {
+	case err == nil:
+		if p.EvaluationID != evaluationID {
+			return Promotion{}, false, ErrAlreadyPromoted
+		}
+		return p, false, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return Promotion{}, false, err
 	}
 	err = q.QueryRow(ctx, `
 		INSERT INTO checkpoint_promotions (run_id, artifact_sha256, evaluation_id, promoted_by)
@@ -260,7 +263,8 @@ type Status struct {
 	// Latest is the newest evaluation, nil when none was recorded.
 	Latest *Evaluation
 	// Promotion is nil until the checkpoint is promoted.
-	Promotion *Promotion
+	Promotion        *Promotion
+	benchmarkBlocked bool
 }
 
 // Releasable is true only for a promoted checkpoint whose newest evaluation is
@@ -268,7 +272,15 @@ type Status struct {
 // code should ask this before release. Any new evaluation after promotion
 // makes it false, even when the new evaluation passes.
 func (s Status) Releasable() bool {
-	return s.Promotion != nil && s.Latest != nil && s.Latest.ID == s.Promotion.EvaluationID && s.Latest.Report.Passing()
+	return !s.benchmarkBlocked &&
+		s.Promotion != nil &&
+		s.Latest != nil &&
+		s.Promotion.RunID == s.RunID &&
+		s.Latest.RunID == s.RunID &&
+		s.Promotion.ArtifactSHA256 == s.ArtifactSHA256 &&
+		s.Latest.ArtifactSHA256 == s.ArtifactSHA256 &&
+		s.Latest.ID == s.Promotion.EvaluationID &&
+		s.Latest.Report.Passing()
 }
 
 // StatusOf reads where a checkpoint stands.
@@ -297,6 +309,9 @@ func StatusOf(ctx context.Context, q database.Queries, runID string) (Status, er
 	switch {
 	case err == nil:
 		s.Promotion = &p
+		if s.Latest != nil {
+			s.benchmarkBlocked = benchmarkEvidence(ctx, q, *s.Latest, "") != nil
+		}
 	case !errors.Is(err, pgx.ErrNoRows):
 		return Status{}, err
 	}
