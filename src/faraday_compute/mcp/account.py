@@ -428,9 +428,10 @@ class Account(StudioScope):
             answer = await server.call(op, name, inputs)
             if not answer.is_error and name == "list_runs" and inputs.get("dataset_id"):
                 data = answer.structured_content
-                if lookup := data.get("checkpoint_lookup"):
-                    lookup["arguments"]["workspace_id"] = space.id
-                    return self.result(data)
+                for key in ("checkpoint_lookup", "checkpoint_comparison"):
+                    if lookup := data.get(key):
+                        lookup["arguments"]["workspace_id"] = space.id
+                return self.result(data)
             if not answer.is_error and name in {"save_data", "save_training_variants"}:
                 data = answer.structured_content
                 if isinstance(data.get("next_step"), dict):

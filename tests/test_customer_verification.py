@@ -264,6 +264,7 @@ def test_mcp_reopens_the_reviewed_dataset_on_the_same_compute_account(bound, mon
             assert compare["dataset_check"] == plan["dataset_check"]
             history = (await follow(client, compare))["list_runs"]
             assert history["dataset_id"] == dataset and history["model_requests_made"] == 0
+            assert history["training_scores"]["items"] == []
 
             for change in (
                 {"expected_dev_sha256": "0" * 64},

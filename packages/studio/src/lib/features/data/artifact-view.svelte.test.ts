@@ -1,3 +1,4 @@
+import { trainedModel } from "../models/testing/fixtures.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
@@ -45,7 +46,24 @@ afterEach(() => {
 
 const evalRows = '{"id":"1","input":"Where?","expected":"Shipped"}\n';
 
+const checkpoint = (letter: string) => ({
+    ...trainedModel(letter),
+    name: "Shipping",
+    source: { kind: "datasets", id: datasetId },
+});
+const checkpointPath =
+    "/v1/trained-models?dataset_id=" + datasetId + "&kind=causal-lm&limit=4";
+const inventory = (items: unknown[], more = {}) => ({
+    query: "",
+    filters: { dataset_id: datasetId, kind: "causal-lm" },
+    items,
+    next_cursor: null,
+    errors: [],
+    ...more,
+});
+
 interface Options {
+    checkpoints?: unknown[];
     kind?: "datasets" | "snapshots";
     scores?: unknown[];
     manifest?: ArtifactManifest;
@@ -57,6 +75,7 @@ async function show({
     manifest = datasetManifest(),
     files = {},
     scores = [],
+    checkpoints = [checkpoint("a"), checkpoint("b")],
 }: Options = {}) {
     const h = connectHarness(createHarness(), {
         artifacts: [snapshot(), dataset()],
@@ -75,6 +94,8 @@ async function show({
                 model_requests_made: 0,
                 next_offset: null,
             });
+        if (url === checkpointPath)
+            return h.response(200, inventory(checkpoints));
         if (url === base) return h.response(200, manifest);
         if (url.startsWith(`${base}/files/`)) {
             const name = decodeURIComponent(url.slice(base.length + 7));
@@ -526,18 +547,92 @@ it("switches the price order without another request and keeps totals visible", 
     expect(h.calls).toHaveLength(calls);
 });
 
-it("points an empty benchmark history to training scores on this version", async () => {
-    const h = await show({ scores: [] });
-    await expect
-        .element(
-            page.getByText("Checkpoints show training scores and rechecks."),
-        )
-        .toBeVisible();
+it("shows original grades outside standalone scores and pins a same-name pair in click order", async () => {
+    const h = await show({
+        checkpoints: [
+            checkpoint("a"),
+            {
+                ...checkpoint("b"),
+                evaluation: { passed: 3, total: 5, gate_passed: false },
+            },
+        ],
+    });
+    const scores = page.getByRole("region", { name: "Training scores" });
+    await expect.element(scores.getByText("4 / 4 · Gate passed")).toBeVisible();
+    await expect.element(scores.getByText("3 / 5 · Gate failed")).toBeVisible();
+    expect(scores.element().textContent).toContain("aaaaaaaa");
+    expect(scores.element().textContent).toContain("bbbbbbbb");
+    expect(
+        page.getByRole("table", { name: "Saved scores" }).elements(),
+    ).toHaveLength(0);
+    await scores.getByRole("button", { name: "View run" }).first().click();
+    expect(openManagedRun).toHaveBeenCalledWith(h.studio, {
+        id: checkpoint("a").id,
+    });
     await page.getByRole("button", { name: "Compare checkpoints" }).click();
     expect(h.studio.detail).toMatchObject({
         view: "compare-models",
-        params: { dataset: datasetId },
+        params: {
+            dataset: datasetId,
+            id: checkpoint("b").id,
+            candidate: checkpoint("a").id,
+        },
     });
+    expect(h.calls.some((c) => c.options.method === "POST")).toBe(false);
+});
+
+it("rejects a different source, retries independently and never ranks partial scores", async () => {
+    const h = await show({
+        scores: [run],
+        checkpoints: [
+            {
+                ...checkpoint("a"),
+                source: { kind: "datasets", id: "f".repeat(64) },
+            },
+        ],
+    });
+    await expect
+        .element(page.getByText(/Couldn’t load training scores/))
+        .toBeVisible();
+    await expect.element(page.getByText("97.3%")).toBeVisible();
+    expect(page.getByText(/Gate passed/).elements()).toHaveLength(0);
+    const route = h.route;
+    h.route = async (path, options) =>
+        path === checkpointPath
+            ? h.response(
+                  200,
+                  inventory(
+                      [
+                          {
+                              ...checkpoint("a"),
+                              evaluation: {
+                                  passed: 5,
+                                  total: 1,
+                                  gate_passed: true,
+                              },
+                          },
+                          {
+                              ...checkpoint("b"),
+                              phase: "failed",
+                              evaluation: null,
+                              evaluation_run_id: checkpoint("c").id,
+                          },
+                      ],
+                      { next_cursor: 5, errors: [{}] },
+                  ),
+              )
+            : route(path, options);
+    await page.getByRole("button", { name: "Retry checkpoints" }).click();
+    await expect.element(page.getByText("Score unavailable")).toBeVisible();
+    await expect
+        .element(page.getByText(/Some checkpoints couldn’t be verified/))
+        .toBeVisible();
+    await page.getByRole("button", { name: "View recheck" }).click();
+    expect(openManagedRun).toHaveBeenCalledWith(h.studio, {
+        id: checkpoint("c").id,
+    });
+    await page.getByRole("button", { name: "Compare checkpoints" }).click();
+    expect(h.studio.detail?.params).toEqual({ dataset: datasetId });
     expect(h.calls.some((c) => c.options.method === "POST")).toBe(false);
 });
 

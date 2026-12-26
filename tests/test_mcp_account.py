@@ -107,7 +107,9 @@ def test_directory_and_roles(access):
                 workspace_id=space,
                 kind="benchmark",
                 dataset_id=saved["dataset"]["id"],
+                include_checkpoints=True,
             )
+            assert history["training_scores"]["items"] == []
             lookup = history["checkpoint_lookup"]
             assert lookup["arguments"]["workspace_id"] == space
             models = await read(owner, lookup["tool"], **lookup["arguments"])

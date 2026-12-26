@@ -1,6 +1,6 @@
 <script lang="ts">
     import { modelLabels } from "#lib/features/inference/model-labels.ts";
-    import { openDatasetCheckpoints } from "../models/comparison.ts";
+    import DatasetCheckpoints from "./dataset-checkpoints.svelte";
     import DatasetChanges from "./dataset-changes.svelte";
     import { onMount } from "svelte";
     import { SvelteMap } from "svelte/reactivity";
@@ -30,6 +30,7 @@
     const epoch = studio.epoch;
     let alive = true;
     let runs = $state.raw<DatasetRun[]>([]);
+    let checkedDataset = $state("");
     let next = $state<number | null>(null);
     let loading = $state(false);
     let failed = $state(false);
@@ -76,6 +77,7 @@
             for (const run of page.items) entries.set(run.id, run);
             runs = Array.from(entries.values());
             next = page.next_offset;
+            checkedDataset = id;
         } catch {
             if (current() && dataset === id) {
                 // The source may have been withdrawn since the last page.
@@ -95,16 +97,6 @@
     });
 </script>
 
-{#snippet checkpoints()}
-    <Button
-        size="sm"
-        variant="outline"
-        onclick={() => openDatasetCheckpoints(studio, dataset)}
-    >
-        Compare checkpoints
-    </Button>
-{/snippet}
-
 {#if studio.connected && studio.epoch === epoch}
     <section
         aria-label="Model results"
@@ -112,9 +104,6 @@
     >
         <div class="flex flex-wrap items-center gap-2">
             <h3 class="mr-auto text-sm font-medium">Model results</h3>
-            {#if !failed && !loading && runs.length && /^[a-f0-9]{64}$/.test(dataset)}
-                {@render checkpoints()}
-            {/if}
             <Button
                 size="sm"
                 variant="ghost"
@@ -128,20 +117,17 @@
             <p role="alert" class="text-sm text-destructive">
                 Couldn’t load the latest results.
             </p>
-        {:else if !loading && !runs.length}
-            <div class="flex flex-wrap items-center justify-between gap-3">
-                <div class="text-sm text-muted-foreground">
-                    <p>No benchmark runs saved for this dataset version.</p>
-                    {#if /^[a-f0-9]{64}$/.test(dataset)}
-                        <p class="text-foreground">
-                            Checkpoints show training scores and rechecks.
-                        </p>
-                    {/if}
-                </div>
-                {#if /^[a-f0-9]{64}$/.test(dataset)}
-                    {@render checkpoints()}
-                {/if}
-            </div>
+        {:else if !loading && checkedDataset === dataset}
+            {#if /^[a-f0-9]{64}$/.test(dataset)}
+                {#key dataset}
+                    <DatasetCheckpoints {dataset} />
+                {/key}
+            {/if}
+            {#if !runs.length}
+                <p class="text-sm text-muted-foreground">
+                    No benchmark runs saved for this dataset version.
+                </p>
+            {/if}
         {/if}
         {#if groups.some(comparableScores) || canSplit}
             <div class="flex flex-wrap gap-x-5 gap-y-2">

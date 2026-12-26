@@ -1,3 +1,4 @@
+import { trainedModel } from "#lib/features/models/testing/fixtures.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-svelte";
@@ -91,6 +92,15 @@ const tools = () =>
 const manifestPath = (id: string) => `/v1/data/artifacts/datasets/${id}`;
 const scorePath = (id: string) =>
     `/v1/environments/datasets/${id}/benchmarks?offset=0&limit=10`;
+const checkpointPath = (id: string) =>
+    "/v1/trained-models?dataset_id=" + id + "&kind=causal-lm&limit=4";
+const checkpointPage = (id: string) => ({
+    query: "",
+    filters: { dataset_id: id, kind: "causal-lm" },
+    next_cursor: null,
+    errors: [],
+    items: [{ ...trainedModel("c"), source: { kind: "datasets", id } }],
+});
 const datasetButton = (name: RegExp) => panel().getByRole("button", { name });
 
 it("finds an exact dataset version, loads only that version and makes no model requests", async () => {
@@ -104,6 +114,8 @@ it("finds an exact dataset version, loads only that version and makes no model r
     h.route = async (url) => {
         if (url === manifestPath(other))
             return h.response(200, datasetManifest({ id: other }));
+        if (url === checkpointPath(other))
+            return h.response(200, checkpointPage(other));
         if (url === scorePath(other))
             return h.response(200, {
                 dataset_id: other,
@@ -171,6 +183,7 @@ it("finds an exact dataset version, loads only that version and makes no model r
     expect(h.calls.map((c) => [c.options.method ?? "GET", c.path])).toEqual([
         ["GET", manifestPath(other)],
         ["GET", scorePath(other)],
+        ["GET", checkpointPath(other)],
     ]);
 });
 
@@ -207,6 +220,8 @@ it("drops late dataset responses and withholds scores for a withdrawn source", a
     await expect.element(panel().getByRole("alert")).toBeVisible();
     expect(requested(h, scorePath(datasetId))).toBe(false);
     expect(requested(h, scorePath(other))).toBe(false);
+    expect(requested(h, checkpointPath(datasetId))).toBe(false);
+    expect(requested(h, checkpointPath(other))).toBe(false);
     expect(datasetButton(/^Compare models$/).elements()).toHaveLength(0);
 });
 
@@ -221,6 +236,8 @@ it("rejects mismatched manifests and leaves new comparisons out of viewer result
                 200,
                 datasetManifest({ id: retry ? datasetId : "another-version" }),
             );
+        if (url === checkpointPath(datasetId))
+            return h.response(200, checkpointPage(datasetId));
         if (url === scorePath(datasetId))
             return h.response(200, {
                 dataset_id: datasetId,
