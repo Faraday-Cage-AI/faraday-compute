@@ -353,9 +353,73 @@ def _worker(runs, db, run, backend):
         raise
     except (ValueError, TypeError, KeyError):
         return None
+    return _worker_digest(backend, image, limits)
+
+
+def _worker_digest(backend, image, limits):
     # Session identity, expiry and admission caps are unrelated to generation.
     generation = limits.model_dump(exclude={"model", "expires_at", "max_requests"})
     return sha(encode([backend, image, generation]))
+
+
+def _settings_digest(settings, minimum, orders, harbor, worker, batch_size, execution_contract):
+    return sha(encode([settings, minimum, orders, harbor, worker, batch_size, execution_contract]))
+
+
+def _private_test_digest(runs, parent, settings, link):
+    """Project a text recheck using the same limits and image as a new private launch."""
+    from .managed_controller import candidate_limits
+    from .managed_sagemaker_contracts import serving_worker
+
+    compute = runs.profile.compute
+    evaluation = settings.model_dump(mode="json")
+    request = {**parent["request"], "evaluation": evaluation, "serving_requests": 0}
+    # Session identity and expiry are excluded from the digest.
+    run = {"id": parent["id"], "request": request, "serving_from": link}
+    limits = candidate_limits(run, expires_at=1)
+    if compute.backend == "aws-sagemaker":
+        if runs.serving_digest:
+            run["serving_digest"] = runs.serving_digest
+        image, raw = serving_worker(compute.aws, run, limits.model_dump(mode="json"))
+        limits = ServingLimits.model_validate(raw, strict=True)
+    elif compute.backend == "kubernetes":
+        image = compute.worker_image
+    else:
+        raise Conflict("Connect an evaluation worker to compare saved checkpoints.")
+    worker = _worker_digest(compute.backend, image, limits)
+    return _settings_digest(
+        evaluation, settings.min_score, False, False, worker, limits.evaluation_batch_size, None
+    )
+
+
+def comparison_target(runs, parents, settings, observations, *, matched_limit=None):
+    """Keep a complete comparable set, otherwise price against the next launch."""
+    from .managed_workflow import harness
+
+    recorded = {
+        (o.grader_sha256, o.settings_sha256) if o and o.receipt_verified else None
+        for o in observations
+    }
+    if len(recorded) == 1 and None not in recorded:
+        return recorded.pop()
+    if not runs.profile:
+        raise Conflict("Connect an evaluation worker to check the remaining scores.")
+    targets = set()
+    for parent in parents:
+        link = {"evaluation_only": "checkpoint"}
+        if matched_limit is not None:
+            a, b = parents
+            link.update(
+                match_with=b["id"] if parent is a else a["id"],
+                matched_input_tokens=matched_limit,
+            )
+        targets.add(_private_test_digest(runs, parent, settings, link))
+    if len(targets) != 1:
+        raise Conflict(
+            "These checkpoints use different input limits. Compare two models at a time "
+            "and choose Match test settings."
+        )
+    return harness(runs.settings, "sft", False)[1], targets.pop()
 
 
 def _observe(runs, db, identifier, latest, include_charges):
@@ -445,18 +509,14 @@ def _observation(runs, db, run, profile, identifier, has_recheck, include_charge
         latency_unit="model_request" if harbor else "case",
         settings=config,
         raw_order_minimum=order_minimum,
-        settings_sha256=sha(
-            encode(
-                [
-                    settings,
-                    order_minimum if order_minimum is not None else minimum,
-                    raw is not None or order_minimum is not None,
-                    harbor,
-                    worker,
-                    report.get("max_batch_used" if harbor else "batch_size", 1),
-                    report.get("execution_contract"),
-                ]
-            )
+        settings_sha256=_settings_digest(
+            settings,
+            order_minimum if order_minimum is not None else minimum,
+            raw is not None or order_minimum is not None,
+            harbor,
+            worker,
+            report.get("max_batch_used" if harbor else "batch_size", 1),
+            report.get("execution_contract"),
         ),
         receipt_verified=verified,
         scores=scores,
@@ -540,10 +600,16 @@ class TestProgress(Contract):
     run_id: RunID
     state: Literal["ready", "active", "retry", "graded"]
     evaluation_run_id: RunID | None
+    refresh_reason: Literal["execution_changed", "grader_changed"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class MatchedReview(Contract):
     matched_test: matched_evaluation.MatchPlan
+    max_input_tokens: StrictInt | None = Field(
+        default=None, ge=16, le=32768, exclude_if=lambda value: value is None
+    )
     baseline: TestProgress
     candidate: TestProgress
     comparison: Comparison | None
@@ -551,8 +617,15 @@ class MatchedReview(Contract):
     @model_validator(mode="after")
     def consistent(self):
         sides = self.baseline, self.candidate
+        if (
+            self.max_input_tokens is not None
+            and self.max_input_tokens < self.matched_test.settings.max_tokens
+        ):
+            raise ValueError("Invalid shared input limit")
         if {s.run_id for s in sides} != set(self.matched_test.models) or any(
-            (s.state == "ready") != (s.evaluation_run_id is None) for s in sides
+            (s.state == "ready") != (s.evaluation_run_id is None)
+            or (s.refresh_reason and s.state != "retry")
+            for s in sides
         ):
             raise ValueError("Unexpected checkpoint selection")
         if all(s.state == "graded" for s in sides) != (self.comparison is not None):
@@ -577,10 +650,9 @@ class MatchedReview(Contract):
         return self
 
 
-def matched_side(runs, db, parent, peer, spec):
+def _matched_side(runs, db, parent, peer, spec):
     """Reuse a verified current score. A poor result still counts, including a failed gate."""
     from .managed_store import TERMINAL
-    from .managed_workflow import harness
 
     key = parent["id"]
     attempt = matched_evaluation.latest(runs, db, parent, peer, spec)
@@ -597,8 +669,6 @@ def matched_side(runs, db, parent, peer, spec):
         observation = _observation(runs, db, attempt, profile, key, True, True)
     else:
         observation = _observe(runs, db, key, True, True)
-        if observation.grader_sha256 != harness(runs.settings, "sft", False)[1]:
-            return progress("ready"), None
     if (
         observation.settings != spec.settings
         or observation.test_sha256 != spec.test_sha256
@@ -612,19 +682,44 @@ def matched_side(runs, db, parent, peer, spec):
     return progress("graded", observation.evaluation_run_id), observation
 
 
+def matched_review(runs, db, a, b, spec):
+    left, x = _matched_side(runs, db, a, b, spec)
+    right, y = _matched_side(runs, db, b, a, spec)
+    limit = matched_evaluation.shared_input_tokens(a, b)
+    grader, execution = comparison_target(runs, (a, b), spec.settings, (x, y), matched_limit=limit)
+
+    def progress(side, score):
+        if score is None:
+            return side
+        if score.grader_sha256 != grader:
+            reason = "grader_changed"
+        elif score.settings_sha256 != execution:
+            reason = "execution_changed"
+        else:
+            return side
+        return TestProgress(
+            run_id=side.run_id,
+            evaluation_run_id=side.evaluation_run_id,
+            state="retry",
+            refresh_reason=reason,
+        )
+
+    left, right = progress(left, x), progress(right, y)
+    return MatchedReview(
+        matched_test=spec,
+        max_input_tokens=limit,
+        baseline=left,
+        candidate=right,
+        comparison=_compare(x, y, True) if left.state == right.state == "graded" else None,
+    )
+
+
 def compare_matched(runs, baseline, candidate):
     with runs.store.connection() as db:
         db.execute("BEGIN")
         a, b = (runs.journal.get(k, db) for k in (baseline, candidate))
         spec = matched_evaluation.plan(runs, db, a, b)
-        left, x = matched_side(runs, db, a, b, spec)
-        right, y = matched_side(runs, db, b, a, spec)
-        return MatchedReview(
-            matched_test=spec,
-            baseline=left,
-            candidate=right,
-            comparison=_compare(x, y, True) if x and y else None,
-        )
+        return matched_review(runs, db, a, b, spec)
 
 
 def compare_models(

@@ -397,6 +397,14 @@ weights, the same dataset version and grading rule, and permission to use the
 full file. Harbor tasks and raw-order checks keep their own evaluation paths.
 
 A compatible verified score counts even if the model missed the threshold.
+Studio keeps a complete pair scored under the same conditions after an upgrade.
+If a score is missing or the two checks used different workers, Studio compares
+each existing score with the grader, worker and batch settings for a new check.
+**Recheck required** explains why a previous score cannot count toward this pair.
+Choose **View previous run** to see that score. If the training sequence limits
+differ, the private test uses the smaller input limit. For example, a 512-token
+checkpoint and a 2,048-token checkpoint both use 512 input tokens. The worker
+rejects oversized prompts. The held-out file and original training recipes stay intact.
 When one score is reusable, Studio shows which model still needs a check.
 It shows the saved pass count only when the evaluation ID, weights, test
 and limits match the verified result you opened. Otherwise use **View run**
@@ -412,8 +420,9 @@ result here cannot release the model. The original scores, release checks and
 single-use evaluation approvals are unchanged. Only rank the models when the
 worker, grader and execution details also match.
 
-`GET /v1/trained-models/{baseline}/compare/{candidate}/matched` returns the
-test, progress and available comparison. For each missing side, call
+`GET /v1/trained-models/{baseline}/compare/{candidate}/matched?include_execution=true`
+returns the test, progress, any shared `max_input_tokens`, any `refresh_reason`
+for a previous score and the available comparison. For each missing side, call
 `GET /v1/managed-runs/{id}/recheck?target=checkpoint&match_with={peer}&serving_seconds=900`.
 Include the same `match_with` ID in the approved recheck POST together with a
 new request ID, target, duration, quote digest and maximum hold. Read the
@@ -429,8 +438,10 @@ before starting each check. Five compatible grades cover ten pairs.
 
 In **Several checkpoints**, choose **Estimate remaining checks** to see
 the maximum hold for the group, including cleanup. Studio counts each
-checkpoint once. A current verified grade counts even when the score fell
-below the threshold. The estimate uses the latest ordinary grade for each
+checkpoint once. If training sequence limits differ, use **Match test settings**
+on a pair. Ordinary checks keep each model’s own input limit.
+A compatible verified grade counts even when the score fell below the threshold.
+The estimate uses the latest ordinary grade for each
 checkpoint. Pair-specific tests stay separate.
 
 On managed AWS, **Shorter limits** uses measured times for eligible older
@@ -445,9 +456,11 @@ To estimate through the API, copy the current compute profile digest from
 ```sh
 curl --fail --header "Authorization: Bearer $FARADAY_API_TOKEN" \
   --header "X-Faraday-Profile-SHA256: $PROFILE_SHA256" \
-  "$FARADAY_URL/v1/managed-runs/$BASELINE/recheck-plan?candidate=$FIRST&candidate=$SECOND"
+  "$FARADAY_URL/v1/managed-runs/$BASELINE/recheck-plan?candidate=$FIRST&candidate=$SECOND&include_execution=true"
 ```
 
+The optional `include_execution=true` returns the target `settings_sha256`
+for comparing worker and batching settings against saved scores.
 Use `standard.hold_usd` and `standard.shortfall_usd` for the default
 estimate. The optional `shorter` total includes the standard hold for
 any check that has no shorter window. Neither amount predicts the final

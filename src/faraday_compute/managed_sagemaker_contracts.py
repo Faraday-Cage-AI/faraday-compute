@@ -192,12 +192,9 @@ def training_contracts(backend, run, deadline):
     ]
 
 
-def serving_contracts(backend, run, deadline):
-    aws = backend.aws
-    name = job_name(backend, run, "candidate")
-    base = run.get("serving_from", {}).get("evaluation_only") == "base"
-    archive = backend.storage.base_inputs(run) if base else backend.storage.serving_archive(run)
-    limits = json.loads(read_file(backend.runs.files.folder(run["id"]) / "control/limits.json"))
+def serving_worker(aws, run, limits):
+    """Resolve the pinned container and generation settings without staging an archive."""
+    limits = limits.copy()
     limits["generation_timeout_seconds"] = min(limits["generation_timeout_seconds"], 25)
     if aws.enable_thinking is not None:
         limits["enable_thinking"] = aws.enable_thinking
@@ -223,6 +220,16 @@ def serving_contracts(backend, run, deadline):
     image = aws.serving_image
     if "serving_digest" in run:
         image = image.split("@", 1)[0] + "@" + run["serving_digest"]
+    return image, limits
+
+
+def serving_contracts(backend, run, deadline):
+    aws = backend.aws
+    name = job_name(backend, run, "candidate")
+    base = run.get("serving_from", {}).get("evaluation_only") == "base"
+    archive = backend.storage.base_inputs(run) if base else backend.storage.serving_archive(run)
+    limits = json.loads(read_file(backend.runs.files.folder(run["id"]) / "control/limits.json"))
+    image, limits = serving_worker(aws, run, limits)
     uri = backend.storage.uri(backend.storage.model_prefix(run) if base else archive["key"])
     source = (
         {

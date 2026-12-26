@@ -17,7 +17,7 @@ from faraday_compute.model_inventory import ModelInventory
 from faraday_compute.store import Conflict
 
 
-def checkpoint(fixture, monkeypatch, weights, **changes):
+def checkpoint(fixture, monkeypatch, weights, *, legacy=True, **changes):
     runs, backend, cloud, req = fixture
     settings = req.evaluation.model_copy(update={"max_samples": 10})
     job = req.model_copy(
@@ -32,7 +32,8 @@ def checkpoint(fixture, monkeypatch, weights, **changes):
         runs.controller.tick(key)
     assert runs.get(key)["phase"] == "stopped"
     # Like exports from before workflow receipts were recorded.
-    update_record(runs, key, lambda b: b.pop("workflow"))
+    if legacy:
+        update_record(runs, key, lambda b: b.pop("workflow"))
     cloud.calls.clear()
     return key
 
@@ -296,6 +297,20 @@ def test_approval_pins_the_synthetic_export_and_current_profile(
                 )
                 assert updated["baseline"]["state"] == "graded"
                 assert updated["baseline"]["evaluation_run_id"] == launch["id"]
+                before = runs.list()
+                runs.serving_digest = "sha256:" + "c" * 64
+                review = await tool(client, "compare_models", baseline=a, candidate=b, matched=True)
+                assert review["baseline"]["refresh_reason"] == "execution_changed"
+                assert review["baseline"]["evaluation_run_id"] == launch["id"]
+                legacy = http.get(f"/v1/trained-models/{a}/compare/{b}/matched").json()
+                assert legacy["baseline"]["state"] == "retry"
+                assert "refresh_reason" not in legacy["baseline"]
+                current = await tool(client, "quote_recheck", **args, match_with=b)
+                assert current["remaining_checks"] == 2
+                assert Decimal(current["remaining_hold_usd"]) == 2 * Decimal(
+                    current["total_hold_usd"]
+                )
+                assert runs.list() == before
 
         asyncio.run(exercise())
 
@@ -323,6 +338,10 @@ def test_plan_api_mcp(aws_managed, old_pair, monkeypatch, settings):
         response = http.get(path + b, headers=pin)
         assert response.status_code == 200 and "no-store" in response.headers["Cache-Control"]
         expected = response.json()
+        assert "settings_sha256" not in expected
+        detailed = http.get(path + b + "&include_execution=true", headers=pin).json()
+        expected["settings_sha256"] = detailed["settings_sha256"]
+        assert detailed == expected
         assert not expected["reserved"] and not expected["serving_requests"]
         assert "quote_sha256" not in response.text and "approval_digest" not in response.text
         for row in expected["checks"]:
@@ -401,7 +420,8 @@ def recovered_pair(aws_managed, monkeypatch):
         settings = req.evaluation.model_copy(
             update={"max_tokens": tokens, "min_score": threshold, "max_samples": 10}
         )
-        job = req.model_copy(update={"id": uuid4(), "evaluation": settings})
+        recipe = req.recipe.model_copy(update={"max_length": 512 if tokens == 32 else 2048})
+        job = req.model_copy(update={"id": uuid4(), "evaluation": settings, "recipe": recipe})
         _, _, key = failed_endpoint(
             (runs, backend, cloud, job), requests=count, weights=f"recovered-{tokens}"
         )
@@ -466,6 +486,7 @@ def test_mcp_recovers_the_first_scores_without_hiding_a_mismatch(
                     serving_seconds=900,
                 )
                 assert quote["remaining_checks"] == 1
+                assert quote["max_input_tokens"] == review["max_input_tokens"] == 512
                 assert quote["total_hold_usd"] == quote["remaining_hold_usd"]
 
         asyncio.run(exercise())
@@ -600,3 +621,152 @@ def test_recovered_pair_requires_both_receipts_and_an_approved_destination(
         with pytest.raises(Conflict, match="recovered score"):
             saved.submit(a, body, "reviewer")
     assert not cloud.calls and before == runs.list()
+
+
+def test_matched_review_after_serving_worker_changes(aws_managed, monkeypatch):
+    runs, _, cloud, req = aws_managed
+    runs.profile.max_reserved_usd = Decimal("15")
+    strict = req.evaluation.model_copy(update={"max_samples": 10, "max_tokens": 32})
+    a = checkpoint(aws_managed, monkeypatch, "strict", legacy=False, evaluation=strict)
+    b = checkpoint(aws_managed, monkeypatch, "long", legacy=False)
+    saved = SavedServing(runs)
+    stale = saved.quote_evaluation(b, "checkpoint", 900, match_with=a)
+    assert stale["remaining_checks"] == 1
+    before = runs.list()
+    runs.serving_digest = "sha256:" + "c" * 64
+    review = compare_matched(runs, a, b)
+    assert review.baseline.state == "retry" and review.baseline.evaluation_run_id == a
+    assert review.baseline.refresh_reason == "execution_changed"
+    assert review.candidate.state == "ready" and review.comparison is None
+    q = saved.quote_evaluation(b, "checkpoint", 900, match_with=a)
+    assert q["remaining_checks"] == 2
+    assert Decimal(q["remaining_hold_usd"]) == 2 * Decimal(q["max_serving_usd"])
+    with pytest.raises(Conflict, match="current serving limits"):
+        saved.submit(b, request_for(stale, a), "operator")
+    assert not cloud.calls and runs.list() == before
+    # A failed gate still counts. Only the older worker needs another check.
+    right = saved.submit(b, request_for(q, a), "operator")["id"]
+    with pytest.raises(Conflict, match="finish"):
+        saved.quote_evaluation(a, "checkpoint", 900, match_with=b)
+    grade(aws_managed, monkeypatch, right, False)
+    with pytest.raises(Conflict, match="already been graded"):
+        saved.quote_evaluation(b, "checkpoint", 900, match_with=a)
+    q = saved.quote_evaluation(a, "checkpoint", 900, match_with=b)
+    assert q["remaining_checks"] == 1 and q["previous_attempt"] == a
+    left = saved.submit(a, request_for(q, b), "operator")["id"]
+    grade(aws_managed, monkeypatch, left, True)
+    done = compare_matched(runs, a, b)
+    assert done.comparison.difference.accuracy_points == -100
+    assert [done.baseline.evaluation_run_id, done.candidate.evaluation_run_id] == [left, right]
+    assert compare_models(runs, a, b)["reasons"] == ["different_settings"]
+
+
+def test_plan_counts_only_incompatible_workers_and_preserves_complete_history(
+    aws_managed, monkeypatch
+):
+    runs, _, cloud, _ = aws_managed
+    runs.profile.max_reserved_usd = Decimal("18")
+    a = checkpoint(aws_managed, monkeypatch, "older", legacy=False)
+    runs.serving_digest = "sha256:" + "c" * 64
+    b = checkpoint(aws_managed, monkeypatch, "current", legacy=False)
+    saved = SavedServing(runs)
+    before = runs.list()
+    assert compare_models(runs, a, b)["reasons"] == ["different_settings"]
+    for ids, states in [([a, b], ["needs_check", "graded"]), ([b, a], ["graded", "needs_check"])]:
+        plan = plan_checks(saved, ids)
+        assert [row["state"] for row in plan["checks"]] == states
+        assert plan["settings_sha256"] == compare_models(runs, a, b)["candidate"]["settings_sha256"]
+        assert [row["run_id"] for row in plan["checks"]] == ids
+    quote = saved.quote_evaluation(a, "checkpoint", 900)
+    assert Decimal(plan["standard"]["hold_usd"]) == Decimal(quote["max_serving_usd"])
+    assert not cloud.calls and before == runs.list()
+    child = saved.submit(a, request_for(quote), "operator")["id"]
+    grade(aws_managed, monkeypatch, child, False)
+    cloud.calls.clear()
+    runs.serving_digest = "sha256:" + "d" * 64
+    done = plan_checks(saved, [a, b])
+    assert done["standard"]["hold_usd"] == "0.000000"
+    assert done["settings_sha256"] == plan["settings_sha256"]
+    assert compare_matched(runs, a, b).comparison.difference.accuracy_points == 100
+    with pytest.raises(Conflict, match="already been graded"):
+        saved.quote_evaluation(a, "checkpoint", 900, match_with=b)
+    assert not cloud.calls
+
+
+def test_different_input_limits_require_pair_instead_of_ordinary_checks(aws_managed, monkeypatch):
+    runs, _, cloud, req = aws_managed
+    runs.profile.max_reserved_usd = Decimal("12")
+    a = checkpoint(aws_managed, monkeypatch, "first", legacy=False)
+    recipe = req.recipe.model_copy(update={"max_length": req.recipe.max_length * 2})
+    b = checkpoint(aws_managed, monkeypatch, "second", legacy=False, recipe=recipe)
+    saved = SavedServing(runs)
+    before = runs.list()
+    with pytest.raises(Conflict, match="different input limits"):
+        plan_checks(saved, [a, b])
+    q = saved.quote_evaluation(b, "checkpoint", 900, match_with=a)
+    assert q["remaining_checks"] == 1 and q["max_input_tokens"] == req.recipe.max_length
+    assert not cloud.calls and runs.list() == before
+
+
+def test_shared_input_limit_applies_only_to_the_approved_pair(aws_managed, monkeypatch):
+    from copy import deepcopy
+
+    from faraday_compute import matched_evaluation
+    from faraday_compute.inference_capacity import input_limit
+
+    runs, _, cloud, req = aws_managed
+    runs.profile.max_reserved_usd = Decimal("15")
+    short = req.recipe.model_copy(update={"max_length": 512})
+    strict = req.evaluation.model_copy(
+        update={"max_samples": 10, "max_tokens": 32, "min_score": 1.0}
+    )
+    a = checkpoint(aws_managed, monkeypatch, "short", legacy=False, recipe=short, evaluation=strict)
+    b = checkpoint(aws_managed, monkeypatch, "long", legacy=False)
+    originals = [runs.journal.get(k) for k in (a, b)]
+    saved = SavedServing(runs)
+    review = compare_matched(runs, a, b)
+    assert review.max_input_tokens == 512
+    assert review.baseline.state == "graded" and review.candidate.state == "ready"
+    quote = saved.quote_evaluation(b, "checkpoint", 900, match_with=a)
+    assert quote["remaining_checks"] == 1 and quote["max_input_tokens"] == 512
+    assert quote["matched_test"]["settings"]["max_tokens"] == 32
+    assert not cloud.calls
+    key = saved.submit(b, request_for(quote, a), "operator")["id"]
+    child = runs.journal.get(key)
+    assert child["request"]["recipe"] == originals[1]["request"]["recipe"]
+    assert input_limit(child) == 512 and input_limit(originals[1]) == 2048
+    altered = deepcopy(child)
+    altered["serving_from"]["matched_input_tokens"] = 1024
+    with pytest.raises(Conflict, match="reviewed pair"):
+        matched_evaluation.verify(altered, originals[1], originals[0], review.matched_test)
+    del altered["serving_from"]["matched_input_tokens"]
+    with pytest.raises(Conflict, match="reviewed pair"):
+        matched_evaluation.verify(altered, originals[1], originals[0], review.matched_test)
+    grade(aws_managed, monkeypatch, key, True)
+    done = compare_matched(runs, b, a)
+    assert done.comparison.difference.accuracy_points == 0
+    assert done.comparison.baseline.scores.total == 10
+    assert done.comparison.baseline.evaluation_run_id == key
+    assert [runs.journal.get(k) for k in (a, b)] == originals
+    assert "max_input_tokens" not in saved.quote_evaluation(b, "checkpoint", 900)
+
+
+def test_pair_specific_grade_after_grader_update(aws_managed, old_pair, monkeypatch):
+    from faraday_compute import managed_workflow
+
+    runs, _, cloud, _ = aws_managed
+    a, b = old_pair
+    saved = SavedServing(runs)
+    prior = saved.quote_evaluation(a, "checkpoint", 900, match_with=b)
+    key = saved.submit(a, request_for(prior, b), "operator")["id"]
+    grade(aws_managed, monkeypatch, key, False)
+    cloud.calls.clear()
+    assert compare_matched(runs, a, b).baseline.state == "graded"
+    code = managed_workflow._code
+    monkeypatch.setattr(managed_workflow, "_code", lambda *args: {**code(*args), "version": 2})
+    review = compare_matched(runs, a, b)
+    assert review.baseline.refresh_reason == "grader_changed"
+    assert review.baseline.evaluation_run_id == key
+    current = saved.quote_evaluation(a, "checkpoint", 900, match_with=b)
+    assert current["remaining_checks"] == 2 and current["previous_attempt"] == key
+    assert not cloud.calls

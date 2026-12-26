@@ -81,6 +81,7 @@
             match?: {
                 peer: string;
                 test: MatchedTest;
+                inputLimit?: number;
                 remaining: number;
                 started: (id: string) => void;
             };
@@ -230,7 +231,12 @@
                 (match
                     ? target !== "checkpoint" ||
                       !!q.first_evaluation ||
-                      !validMatchQuote(q, match.test, match.remaining)
+                      !validMatchQuote(
+                          q,
+                          match.test,
+                          match.remaining,
+                          match.inputLimit,
+                      )
                     : !!q.matched_test) ||
                 (!match &&
                     first &&

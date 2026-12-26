@@ -1016,6 +1016,11 @@ the pair, multi-model and base comparison routes.
 
 For two eligible text checkpoints, call `compare_models` with the two training
 IDs and `matched=true` to inspect a [shared test](model-inventory.md#use-the-same-test-settings-for-two-checkpoints).
+Wait for active checks to finish. A `retry` with `refresh_reason` keeps the
+previous evaluation ID. Explain whether the grader (`grader_changed`) or
+worker and batch settings (`execution_changed`) prevent reusing that score.
+When the training input limits differ, show the smaller `max_input_tokens`
+from the review and verify it is the same in the quote.
 For each side marked `ready` or `retry`, call `quote_recheck` with that
 `run_id`, `target="checkpoint"` and the other training ID in `match_with`.
 Show the settings, full case count, individual `total_hold_usd` and combined
@@ -1028,6 +1033,8 @@ On managed AWS, use `compare_models` with `plan_checks=true`, `baseline`,
 `candidate` and optionally `additional_candidates` to price two to ten
 distinct synthetic checkpoints on one full test with identical settings.
 This reads latest ordinary grades automatically. Omit `matched`.
+The plan's `settings_sha256` includes the worker and batching configuration.
+A complete set of matching grades needs no new checks after a worker upgrade.
 Show the standard and optional shorter maximum holds, budget shortfall
 and timeout risk. No funds are reserved. Skip `graded` rows, including
 failed gates. For a chosen `needs_check` row, call `quote_recheck` with

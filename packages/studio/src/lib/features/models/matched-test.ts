@@ -18,9 +18,11 @@ interface Progress {
     run_id: string;
     state: "active" | "ready" | "graded" | "retry";
     evaluation_run_id: string | null;
+    refresh_reason?: "execution_changed" | "grader_changed" | null;
 }
 export interface MatchReview {
     matched_test: MatchedTest;
+    max_input_tokens?: number;
     baseline: Progress;
     candidate: Progress;
     comparison: Comparison | null;
@@ -75,6 +77,7 @@ export function reusableTest(
         a &&
         b &&
         canMatch(a, b, result) &&
+        a.training?.max_length === b.training?.max_length &&
         result.reasons.every((r) =>
             [
                 "different_settings",
@@ -152,9 +155,19 @@ export function checkMatch(
     const x = original.baseline.settings,
         y = original.candidate.settings;
     const items = [review.baseline, review.candidate];
+    const cap = review.max_input_tokens;
+    const left = a.training?.max_length,
+        right = b.training?.max_length;
     if (
         !x ||
         !y ||
+        (cap !== undefined &&
+            (!Number.isSafeInteger(cap) ||
+                cap < Math.max(16, s.max_tokens) ||
+                cap > 32768)) ||
+        (left !== undefined &&
+            right !== undefined &&
+            cap !== (left === right ? undefined : Math.min(left, right))) ||
         !validSettings({ metric: s.metric, settings: s }) ||
         s.metric !== x.metric ||
         s.metric !== y.metric ||
@@ -177,6 +190,11 @@ export function checkMatch(
                     m.first_evaluation.held_out === s.max_samples) &&
                 item.run_id === m.id &&
                 ["ready", "retry", "active", "graded"].includes(item.state) &&
+                (item.refresh_reason == null ||
+                    (item.state === "retry" &&
+                        ["execution_changed", "grader_changed"].includes(
+                            item.refresh_reason,
+                        ))) &&
                 (item.state === "ready"
                     ? item.evaluation_run_id === null
                     : /^[0-9a-f]{32}$/.test(item.evaluation_run_id ?? ""))
@@ -199,6 +217,7 @@ export function checkMatch(
 
 export interface MatchedQuote {
     matched_test?: MatchedTest;
+    max_input_tokens?: number;
     remaining_checks?: number;
     remaining_hold_usd?: string;
     pair_fits_budget?: boolean;
@@ -211,6 +230,7 @@ export function validMatchQuote(
     },
     expected: MatchedTest,
     count: number,
+    inputLimit?: number,
 ) {
     const t = q.matched_test;
     return (
@@ -221,6 +241,7 @@ export function validMatchQuote(
         ) &&
         t.test_sha256 === expected.test_sha256 &&
         sameSettings(t.settings, expected.settings) &&
+        q.max_input_tokens === inputLimit &&
         q.max_samples === expected.settings.max_samples &&
         q.metric === expected.settings.metric &&
         (count === 1 || count === 2) &&

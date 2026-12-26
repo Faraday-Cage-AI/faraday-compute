@@ -6,12 +6,11 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictInt, model_validator
 
-from .checkpoint_comparison import MAX_CANDIDATES, RunID, _observe
+from .checkpoint_comparison import MAX_CANDIDATES, RunID, _observe, comparison_target
 from .learning_models import Contract, Digest
 from .managed_compute_budget import MIN_STAGE_SECONDS
 from .managed_models import ManagedEvaluation
 from .managed_serving import active_session
-from .managed_workflow import harness
 from .matched_evaluation import held_out_digest
 from .store import Conflict
 
@@ -64,6 +63,7 @@ class CheckpointPlan(Contract):
     dataset_id: Digest
     test_sha256: Digest
     grader_sha256: Digest
+    settings_sha256: Digest | None = Field(default=None, exclude_if=lambda v: v is None)
     settings: ManagedEvaluation
     held_out_cases: StrictInt = Field(ge=1)
     checks: list[Check] = Field(min_length=2, max_length=MAX_CANDIDATES + 1)
@@ -140,9 +140,10 @@ def plan_checks(saved, ids):
     if not 2 <= len(ids) <= MAX_CANDIDATES + 1 or len(set(ids)) != len(ids):
         raise Conflict("Choose 2 to 10 different saved checkpoints.")
     pin = runs.profile_sha256()
-    grader = harness(runs.settings, "sft", False)[1]
     seconds = min(900, profile.compute.aws.max_serving_seconds)
     checks = []
+    parents = []
+    observations = []
     common = None
     with runs.store.connection() as db:
         db.execute("BEGIN")
@@ -168,7 +169,7 @@ def plan_checks(saved, ids):
                 or side.test_sha256 != test
                 or common
                 and common != identity
-                or any(c.model_sha256 == side.model_sha256 for c in checks)
+                or any(c.model_sha256 == side.model_sha256 for c in observations)
             ):
                 raise Conflict(
                     "Choose distinct synthetic checkpoints with the same full test and settings."
@@ -176,12 +177,20 @@ def plan_checks(saved, ids):
             common = identity
             if active_session(db, parent):
                 raise Conflict("Wait for the active session to finish and refresh this comparison.")
+            parents.append(parent)
+            observations.append(side)
+        grader, execution = comparison_target(runs, parents, common[3], observations)
+        for side in observations:
             # Include failed gates. Never price another attempt just because a score was low.
-            graded = side.receipt_verified and side.grader_sha256 == grader
+            graded = (
+                side.receipt_verified
+                and side.grader_sha256 == grader
+                and side.settings_sha256 == execution
+            )
             standard, shorter = (None, None) if graded else _limits(saved, db, side, seconds)
             checks.append(
                 Check(
-                    run_id=key,
+                    run_id=side.run_id,
                     evaluation_run_id=side.evaluation_run_id,
                     model_sha256=side.model_sha256,
                     state="graded" if graded else "needs_check",
@@ -196,6 +205,7 @@ def plan_checks(saved, ids):
             held_out_cases=common[2],
             settings=common[3],
             grader_sha256=grader,
+            settings_sha256=execution,
             checks=checks,
             standard=_total(runs, db, _amount(checks, False)),
             shorter=_total(runs, db, _amount(checks, True))

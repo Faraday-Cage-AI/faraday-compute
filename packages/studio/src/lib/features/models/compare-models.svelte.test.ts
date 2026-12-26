@@ -1370,6 +1370,7 @@ async function matchScreen(
     patch: Record<string, unknown> = {},
     role: "admin" | "viewer" = "admin",
     resume = false,
+    refresh?: string,
 ) {
     const source = { ...a.source, kind: "datasets", id: "f".repeat(32) };
     let active: string | null = resume ? "e".repeat(32) : null;
@@ -1403,15 +1404,21 @@ async function matchScreen(
             });
         if (url === root + "/" + a.id) return response(200, left);
         if (url === bPath) return response(200, data);
-        if (url === prefix + b.id + "/matched") {
+        if (url === prefix + b.id + "/matched?include_execution=true") {
             const finished =
                 resume && h.calls.filter((x) => x.path === url).length > 1;
             return response(200, {
                 matched_test: sharedTest,
                 baseline: {
                     run_id: a.id,
-                    state: finished ? "retry" : active ? "active" : "ready",
-                    evaluation_run_id: active,
+                    state:
+                        finished || (refresh && !active)
+                            ? "retry"
+                            : active
+                              ? "active"
+                              : "ready",
+                    evaluation_run_id: active ?? (refresh ? a.id : null),
+                    refresh_reason: active ? undefined : refresh,
                 },
                 candidate: {
                     run_id: b.id,
@@ -1493,6 +1500,33 @@ it("reopens an active pair after reload and lets the operator review an ungraded
     await expect.element(startButton).toBeVisible();
     expect(writesOf(h.calls)).toHaveLength(0);
 });
+
+it.each([
+    ["execution_changed", "Inference settings changed"],
+    ["grader_changed", "Grader changed"],
+])(
+    "explains why a saved score needs a new check (%s)",
+    async (reason, label) => {
+        await page.viewport(320, 800);
+        const h = await matchScreen({}, "admin", false, reason);
+        await expect
+            .element(page.getByText("2 evaluations left"))
+            .toBeVisible();
+        await expect
+            .element(page.getByText(label + " · Recheck required"))
+            .toBeVisible();
+        await expect
+            .element(page.getByText("No grade"))
+            .not.toBeInTheDocument();
+        await expect.element(button("View previous run")).toBeVisible();
+        expect(h.calls.some((c) => c.path.includes("/recheck"))).toBe(false);
+        await button("Review baseline cost").click();
+        await expect
+            .element(page.getByText(/Both checks · \$2.272500/))
+            .toBeVisible();
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
 
 it("shows both holds up front but submits only the approved checkpoint with its peer", async () => {
     const h = await matchScreen({ pair_fits_budget: false });
@@ -1802,7 +1836,12 @@ it("lets the operator review the latest scores before quoting another private ch
 });
 
 const estimatePath =
-    checkPath + "-plan?candidate=" + c.id + "&candidate=" + b.id;
+    checkPath +
+    "-plan?candidate=" +
+    c.id +
+    "&candidate=" +
+    b.id +
+    "&include_execution=true";
 function planScreen(change = "") {
     const profile = "d".repeat(64);
     const data = three();
@@ -1816,10 +1855,16 @@ function planScreen(change = "") {
         if (s !== other) s.grader_sha256 = null;
     }
     if (change === "newer") left.has_recheck = true;
+    if (change === "worker") {
+        left.receipt_verified = true;
+        left.grader_sha256 = other.grader_sha256;
+        left.settings_sha256 = "7".repeat(64);
+    }
     if (change === "limits") right.settings = { ...settings, max_tokens: 8 };
     for (const row of data.rows) {
         row.difference = null;
-        row.reasons = ["missing_grader"];
+        row.reasons =
+            change === "worker" ? ["different_settings"] : ["missing_grader"];
     }
     if (change === "limits") {
         right.settings_sha256 = "8".repeat(64);
@@ -1837,6 +1882,8 @@ function planScreen(change = "") {
         dataset_id: dataset,
         test_sha256: left.test_sha256,
         grader_sha256: other.grader_sha256,
+        settings_sha256:
+            change === "wrong worker" ? "9".repeat(64) : other.settings_sha256,
         reserved: false,
         serving_requests: 0,
         held_out_cases: 4,
@@ -1957,7 +2004,22 @@ it.each(["viewer", "newer", "limits"])(
     },
 );
 
-it.each(["incorrect total", "different grade"])(
+it("includes the cost of replacing an incompatible worker score exactly once", async () => {
+    const h = planScreen("worker");
+    await estimateChecks().click();
+    const plan = page.getByRole("region", { name: "Evaluation plan" });
+    await expect
+        .element(plan.getByText("Inference settings changed"))
+        .toBeVisible();
+    await expect
+        .element(plan.getByText("2 checks left · 4 cases each"))
+        .toBeVisible();
+    await expect.element(plan.getByText("Already graded")).toBeVisible();
+    await expect.element(reviewFirst()).toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it.each(["incorrect total", "different grade", "wrong worker"])(
     "rejects mismatched estimates (%s)",
     async (change) => {
         const h = planScreen(change);
@@ -2120,7 +2182,11 @@ it("rejects a repeated checkpoint before fetching the comparison", async () => {
     expect(h.calls).toHaveLength(0);
 });
 
-function recoveredPairScreen(rotated: boolean, priorId?: string) {
+function recoveredPairScreen(
+    rotated: boolean,
+    priorId?: string,
+    quoteInput = 512,
+) {
     const result = report();
     result.latest = true;
     result.difference = null;
@@ -2137,6 +2203,7 @@ function recoveredPairScreen(rotated: boolean, priorId?: string) {
             phase: "failed",
             evaluation: null,
             evaluation_run_id: side.evaluation_run_id,
+            training: { max_length: i ? 512 : 2048 },
             source: { ...m.source, kind: "datasets", id: "f".repeat(64) },
         };
     });
@@ -2167,12 +2234,14 @@ function recoveredPairScreen(rotated: boolean, priorId?: string) {
                     matched_test: sharedTest,
                     metric: "exact_match",
                     remaining_checks: 1,
+                    max_input_tokens: quoteInput,
                     remaining_hold_usd: "1.136250",
                     pair_fits_budget: true,
                 });
-            if (url === prefix + b.id + "/matched")
+            if (url === prefix + b.id + "/matched?include_execution=true")
                 return response(200, {
                     matched_test: sharedTest,
+                    max_input_tokens: 512,
                     baseline: {
                         run_id: a.id,
                         state: "ready",
@@ -2205,6 +2274,7 @@ it.each([false, true])(
         await expect.element(button("Show originals")).toBeVisible();
         await button("Match test settings").click();
         await expect.element(button("Review baseline cost")).toBeVisible();
+        await expect.element(page.getByText(/512 input tokens/)).toBeVisible();
         await expect
             .element(page.getByText("1 score reused · 1 evaluation left"))
             .toBeVisible();
@@ -2227,6 +2297,15 @@ it.each([false, true])(
         expect(writesOf(h.calls)).toHaveLength(0);
     },
 );
+
+it("refuses a new quote that widens the shared input limit", async () => {
+    const h = recoveredPairScreen(false, undefined, 2048);
+    await button("Match test settings").click();
+    await button("Review baseline cost").click();
+    await expect.element(page.getByRole("alert")).toBeVisible();
+    await expect.element(startButton).not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
 
 it("does not display a saved score from another evaluation", async () => {
     const h = recoveredPairScreen(false, "9".repeat(32));

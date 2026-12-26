@@ -119,6 +119,7 @@ def workflow(
             check.minimum if check else None,
             runs.serving_digest,
             compute.aws.serving_image if compute.aws else compute.worker_image,
+            *([link["matched_input_tokens"]] if link and "matched_input_tokens" in link else []),
         )
         if count:
             stages["deployment"] = _digest(

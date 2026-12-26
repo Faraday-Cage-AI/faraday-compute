@@ -56,6 +56,10 @@
         active: "In progress",
         graded: "Score saved",
     };
+    const refreshLabel = {
+        execution_changed: "Inference settings changed · Recheck required",
+        grader_changed: "Grader changed · Recheck required",
+    };
 
     async function refresh() {
         if (!current() || !alive || loading || checking) return;
@@ -64,7 +68,7 @@
         error = "";
         try {
             const r = await studio.api<MatchReview>(
-                `/v1/trained-models/${a.id}/compare/${b.id}/matched`,
+                `/v1/trained-models/${a.id}/compare/${b.id}/matched?include_execution=true`,
             );
             if (!alive || !current()) return;
             const next = checkMatch(r, a, b, original, studio.workspaceId);
@@ -126,14 +130,19 @@
                 )} required
             </p>
             <p class="text-muted-foreground">
+                {#if data.max_input_tokens}
+                    {data.max_input_tokens.toLocaleString("en-US")} input tokens ·
+                {/if}
                 {s.max_tokens} output tokens · {s.request_timeout_seconds}s per
-                case. Both models use the stricter limits. Inference stays off.
+                case. No customer traffic.
             </p>
         </div>
         {#if remaining === 1 && !active}
             <p class="font-medium" role="status">
                 1 score reused · 1 evaluation left
             </p>
+        {:else if remaining === 2}
+            <p class="font-medium" role="status">2 evaluations left</p>
         {/if}
         {#each items as item, i (item.run_id)}
             {@const score = reusedScore(
@@ -154,6 +163,7 @@
                         match: {
                             peer: i ? a.id : b.id,
                             test: data.matched_test,
+                            inputLimit: data.max_input_tokens,
                             remaining,
                             started,
                         },
@@ -169,12 +179,14 @@
                     <div class="min-w-0 [overflow-wrap:anywhere]">
                         <div>{label} · {modelChoice(model, qualifier)}</div>
                         <div class="text-muted-foreground">
-                            {score
-                                ? `Score saved · ${score.passed} of ${score.total} passed`
-                                : status[item.state]}
+                            {item.refresh_reason
+                                ? refreshLabel[item.refresh_reason]
+                                : score
+                                  ? `Score saved · ${score.passed} of ${score.total} passed`
+                                  : status[item.state]}
                         </div>
                     </div>
-                    {#if item.state === "active" || item.state === "graded"}
+                    {#if item.state === "active" || item.state === "graded" || item.refresh_reason}
                         <Button
                             size="sm"
                             variant="outline"
@@ -183,9 +195,12 @@
                                     id: item.evaluation_run_id!,
                                 })}
                         >
-                            View run
+                            {item.refresh_reason
+                                ? "View previous run"
+                                : "View run"}
                         </Button>
-                    {:else if !checking && !active && studio.managed.catalog?.evaluation_only?.checkpoint && ["admin", "operator"].includes(studio.workspace?.workspace_role ?? "")}
+                    {/if}
+                    {#if (item.state === "ready" || item.state === "retry") && !checking && !active && studio.managed.catalog?.evaluation_only?.checkpoint && ["admin", "operator"].includes(studio.workspace?.workspace_role ?? "")}
                         <Button
                             size="sm"
                             variant="outline"

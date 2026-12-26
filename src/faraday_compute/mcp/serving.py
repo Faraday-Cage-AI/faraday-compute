@@ -225,12 +225,15 @@ async def compare_models(op, args):
     to identify how each checkpoint was trained. Use compare_base to measure tuning gains.
     For different_settings, compare each side's settings before proposing paid reruns.
     For two text checkpoints, use matched=true alone to get the shared test and progress.
-    Call quote_recheck with match_with set to the other ID for each missing side.
+    For retry with refresh_reason, explain why the prior score cannot be reused.
+    Wait for active checks. Call quote_recheck with match_with set to the other ID
+    for each ready or retry side. Show any shared max_input_tokens limit,
+    remaining_checks and remaining_hold_usd.
     Each check needs its own approval. Use matched=true again to compare the graded pair.
     With plan_checks=true, inspect latest reusable grades and maximum holds on the same
     synthetic AWS test. Each needs_check requires a fresh quote_recheck with target=checkpoint,
     its serving_seconds and expected_profile_sha256, without match_with, and separate approval.
-    A plan cannot launch or rank models. Worker and batching settings also affect matching.
+    A plan cannot launch or rank models. Its settings_sha256 includes worker and batching.
     Recorded cost per correct requires a reconciled evaluation without serving traffic.
     The with_startup estimate adds measured startup once. Missing costs are unknown.
     """
@@ -246,7 +249,7 @@ async def compare_models(op, args):
             or catalog.get("execution") != "aws-sagemaker"
         ):
             raise Problem("Select a managed AWS pool in Studio before pricing evaluations.")
-        query = urlencode({"candidate": ids[1:]}, doseq=True)
+        query = urlencode({"candidate": ids[1:], "include_execution": "true"}, doseq=True)
         plan = CheckpointPlan.model_validate(
             await op.request(
                 f"managed-runs/{args.baseline}/recheck-plan?{query}", profile_sha256=pin
@@ -254,12 +257,18 @@ async def compare_models(op, args):
         )
         if plan.profile_sha256 != pin or [c.run_id for c in plan.checks] != [i.hex for i in ids]:
             raise Problem("Checkpoint plan mismatch. Check the workspace and compute profile.")
+        if not plan.settings_sha256:
+            raise Problem(
+                "Update the Studio operator to verify worker settings before pricing checks."
+            )
         return plan.model_dump(mode="json")
     if args.matched:
         if args.latest or args.additional_candidates or args.baseline == args.candidate:
             raise Problem("Choose exactly two different models and omit latest for a matched test.")
         review = MatchedReview.model_validate(
-            await op.request(f"trained-models/{args.baseline}/compare/{args.candidate}/matched")
+            await op.request(
+                f"trained-models/{args.baseline}/compare/{args.candidate}/matched?include_execution=true"
+            )
         )
         if (
             review.baseline.run_id != args.baseline.hex
@@ -523,6 +532,11 @@ async def _recheck_plan(op, args):
     if args.match_with:
         spec = MatchPlan.model_validate(quote.get("matched_test"))
         count = quote.get("remaining_checks")
+        if "max_input_tokens" in quote:
+            limit = quote["max_input_tokens"]
+            if type(limit) is not int or not max(16, spec.settings.max_tokens) <= limit <= 32768:
+                raise Problem("Review the shared evaluation input limit in Studio.")
+            plan["max_input_tokens"] = limit
         if (
             set(spec.models) != {args.run_id.hex, args.match_with.hex}
             or spec.models[args.run_id.hex] != plan["checkpoint_sha256"]
