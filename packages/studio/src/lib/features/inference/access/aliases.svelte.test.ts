@@ -86,6 +86,23 @@ function show({
 const writes = (h: Harness) =>
     h.calls.filter((call) => call.options.method === "POST");
 
+it("explains an unfunded project before opening a target review", async () => {
+    const record = alias();
+    Object.assign(record.target!, {
+        funded_requests: 0,
+        funding_limit: "project",
+        monthly_available_usd: "0.009999",
+    });
+    const { h } = show({ record });
+    await editInferenceAlias(h.studio, record);
+    const form = page.getByRole("dialog", { name: "Switch orders" });
+    await form.getByRole("textbox", { name: "Reason" }).fill("Check allowance");
+    await form.getByRole("button", { name: "Review target" }).click();
+    await expect.element(form.getByText(/Project budget has/)).toBeVisible();
+    expect(pendingAliasChange(h.studio)).toBeNull();
+    expect(writes(h)).toHaveLength(0);
+});
+
 it("test_selection_requires_review_and_apply_pins_both_target_and_previous_version", async () => {
     const { h } = show();
     const record = alias();

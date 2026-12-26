@@ -124,6 +124,45 @@ it("binds a release to the approved limits, then reads state after a lost respon
     await button("Refresh release").click();
     expect(writes).toHaveLength(3);
 });
+it("checks a new monthly balance on refresh even without a route change", async () => {
+    const { h, stage, original, writes } = open();
+    let blocked = true;
+    h.route = (url) => {
+        expect(url).toBe(root);
+        return response(200, {
+            digest: original.digest,
+            revision: 2,
+            enabled: true,
+            observed: stage,
+            monthly_blocker: blocked ? "project" : null,
+            attempts: [],
+            health: { blockers: [], needs_review: [], metrics: {} },
+        });
+    };
+    await button("Review candidates").click();
+    await expect
+        .element(page.getByText(/Project budget cannot cover/))
+        .toBeVisible();
+    await expect
+        .element(page.getByRole("link", { name: "Review budgets" }))
+        .toBeVisible();
+    await page
+        .getByLabelText("Reason for change")
+        .fill("Verify remaining funds");
+    await expect.element(button("Review 10%")).toBeDisabled();
+    await expect.element(button("Review rollback")).toBeDisabled();
+    await expect
+        .element(button("Run one shadow check"))
+        .not.toBeInTheDocument();
+    blocked = false;
+    await button("Refresh release").click();
+    await expect.element(button("Review 10%")).toBeEnabled();
+    await expect.element(button("Review rollback")).toBeEnabled();
+    await expect.element(button("Run one shadow check")).toBeVisible();
+    expect(writes).toHaveLength(0);
+    expect(h.calls.every((req) => req.options.method !== "POST")).toBe(true);
+});
+
 it("drops a release approval when the operator has left the workspace", async () => {
     const { writes, leave } = open();
     await review();

@@ -125,9 +125,13 @@ digests from the endpoint record. The OpenAPI schema describes the exact contrac
   Rollback never restores an old balance, clears a hold or refunds a request.
 - A managed target must still pass the controller's source, profile and serving
   lease checks. Routing does not revive an expired worker or revoked training data.
-- Paused targets, unavailable credentials and exhausted or paused budgets block
-  switching to a target. Dispatch rechecks the applicable controls. No provider
-  availability or model quality is inferred from configuration alone.
+- Creating, switching, restoring or resuming a name requires enough shared,
+  workspace and project allowance for one request. Studio keeps the target
+  visible when a monthly limit blocks it. **Pause name** remains available.
+  Review **Budgets** if usage is unavailable or a monthly balance is too low.
+  Paused endpoints, paused budgets and missing credentials also block changes.
+  These checks reserve nothing. Dispatch rechecks the applicable controls.
+  Configuration alone cannot establish provider availability or model quality.
 - Each target retains its supported protocol. Naming a non-streaming managed
   worker does not add streaming or native tools. There is no automatic fallback.
 - No URL, credential, AWS role, VPC route or compute resource is created by these
@@ -214,6 +218,11 @@ to see the observed stage (`no_rollout`, `shadow`, `canary` or `full`), whether
 the name is enabled and the current revision. Include that revision as
 `expected_revision` on later checks to detect changes such as a rollback.
 For a staged release, compare `metrics` with `policy` and inspect `blockers`.
+Monthly funding can change while the revision and evaluation scores stay the
+same. **Refresh release** checks the balance again. Each request uses one lane,
+so the monthly check requires one hold. It does not guarantee enough funds to
+complete every review. Resuming a split checks both live targets. Rollback
+checks the original target even if the candidate has stopped.
 An empty server percentile means missing timing, never zero latency.
 Monitoring is read-only. Use Studio or the API to review and apply changes.
 
@@ -224,11 +233,17 @@ following paths to `/v1/inference/aliases/NAME/rollout`.
 
 | Method and suffix | Use |
 | --- | --- |
-| `GET` | Read the current digest, observed route, stage measurements and last ten attempts |
-| `POST /preview` | Review the proposed route and obtain its approval digest |
-| `POST /apply` | Submit that same body with the returned `approval_sha256` after review |
+| `GET` | Read the current digest, observed route, stage measurements, monthly funding and last ten attempts |
+| `POST /preview` | Check the next request fits the current caps and obtain an approval digest |
+| `POST /apply` | Submit that same body with the returned `approval_sha256` after review. Funding is rechecked before and after deployment verification |
 | `POST /shadow` | Send one approved prompt with a fresh UUID `id`, `expected_digest`, `prompt`, `expected` and `max_tokens` |
 | `POST /reviews` | Grade a completed candidate request with `request_id`, `expected_digest` and boolean `passed` |
+
+For an active stage, `GET` reports `monthly_blocker` as `workspace`, `project`,
+`unavailable` or `null`. This is separate from `health.blockers`, which tracks
+measured results. A limit reached during verification leaves the previous route
+in place. The failed approval keeps its original result on retry. After recovery,
+create a new preview with a fresh ID.
 
 Example preview body with placeholders for the current digest and candidate
 endpoint. Scores and error rates are fractions in the API.

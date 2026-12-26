@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from ..inference_funding import MonthlyBlock, monthly_message
 from ..learning_models import Contract, Name
 from ..rollout_health import blockers
 from ..rollouts import Criteria
@@ -149,6 +150,10 @@ def _status(reply, args):
     reasons = blockers(policy, metrics.get(lane, {}))
     if reasons != health["blockers"]:
         raise Problem("Release checks changed. Refresh the release in Studio.")
+    # The operator checks monthly balances separately from the observed scores.
+    # Never forward arbitrary server text or disclose the underlying ledger.
+    if (scope := reply.get("monthly_blocker")) is not None:
+        reasons.append(monthly_message(TypeAdapter(MonthlyBlock).validate_python(scope)))
     return dict(
         **state,
         stage={0: "shadow", 100: "full"}.get(stage.percent, "canary"),
@@ -164,7 +169,7 @@ def _status(reply, args):
 async def monitor_release(op, args):
     """Read staged releases in Home. Omit name to list model names and page with after.
     Pass name and optional expected_revision for the observed split, quality, errors,
-    latency and advancement blockers. A paused name accepts no traffic. Counts are
+    latency, review and monthly funding blockers. A paused name accepts no traffic. Counts are
     observations only. Check Studio for approvals. No model calls or routing changes.
     """
     if op.workspace != "home":
