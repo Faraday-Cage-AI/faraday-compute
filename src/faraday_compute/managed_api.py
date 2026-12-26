@@ -230,12 +230,13 @@ def managed_router(runs, *, local_lora=False, local_dataset_lora=False):
 
     @router.get("/{identifier}")
     def detail(identifier: UUID, compare_to: UUID | None = None, include_cases: bool = False):
-        """Optionally include recorded synthetic cases for the owning run."""
+        """Keep any separate checkpoint result distinct from the original run and its cases."""
         return call(
             runs.get,
             identifier.hex,
             compare_to.hex if compare_to else None,
             include_cases=include_cases,
+            include_recovery=True,
         )
 
     @router.get(

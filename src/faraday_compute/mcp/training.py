@@ -983,6 +983,66 @@ class RetryBlocked(Contract):
 retry_status = TypeAdapter(RetrySession | RetryBlocked)
 
 
+def recheck_fields(parent, child, score):
+    """Only display a well-formed result tied to the separate session in this response."""
+    if (
+        not isinstance(score, dict)
+        or not isinstance(child, str)
+        or not re.fullmatch("[0-9a-f]{32}", child)
+        or child != score.get("run_id")
+        or child == parent
+        or not isinstance(score.get("gate_passed"), bool)
+        or any(type(score.get(k)) is not int for k in ("passed", "total", "max_tokens"))
+        or not 0 <= score["passed"] <= score["total"] <= 1000
+        or score["total"] == 0
+        or not 1 <= score["max_tokens"] <= 8192
+    ):
+        return {}
+    return {"recheck_score": fields(score, "run_id passed total gate_passed max_tokens")}
+
+
+def _checkpoint_recovery(run, target):
+    recovery = run.get("checkpoint_recovery")
+    progress = run["progress"]
+    if (
+        not isinstance(recovery, dict)
+        or recovery.get("parent_run_id") != run["id"]
+        or run.get("phase") != "failed"
+        or run.get("serving_from")
+        or run.get("evaluation_only")
+        or progress.get("provider_status") != "capacity_unavailable"
+        or progress.get("evaluation") is not None
+        or (progress.get("artifact") or {}).get("kind") != "causal-lm"
+    ):
+        return {}
+    state = recovery.get("state")
+    if state == "graded":
+        child = recovery.get("evaluation_run_id")
+        score = recheck_fields(run["id"], child, recovery.get("recheck_score"))
+        if not score:
+            return {}
+        return {
+            "state": state,
+            "evaluation_run_id": child,
+            **score,
+            "check_result": {
+                "tool": "training_status",
+                "arguments": {"run_id": child, "compute_target": target},
+            },
+        }
+    if state in ("review_evaluation", "review_retry") and not (
+        "evaluation_run_id" in recovery or "recheck_score" in recovery
+    ):
+        return {
+            "state": state,
+            "review_model": {
+                "tool": "model_status",
+                "arguments": {"run_id": run["id"], "compute_target": target},
+            },
+        }
+    return {}
+
+
 def status(run, compare_to=None):
     progress = run["progress"]
     retry = progress.get("capacity_retry")
@@ -1040,6 +1100,9 @@ async def start_training(op, args):
 
 async def training_status(op, args):
     """Read progress, costs and release checks. Use include_steps to list private SFT saves.
+    On GPU capacity failure, follow checkpoint_recovery.check_result for a separate grade or
+    review_model for saved weights before proposing another run. These are read-only calls.
+    The original run remains ungraded. A separate score never grants serving permission.
     For a preapproved AWS capacity retry, check capacity_retry.run_id for the separate session.
     After cleanup, inference_cost.traffic reports the full session per million delivered
     input + output tokens when priced. Unpriced sessions report usage only. Request-only
@@ -1081,6 +1144,8 @@ async def training_status(op, args):
     if UUID(run["id"]) != args.run_id:
         raise Problem("Unexpected training run. Check the workspace and run ID.")
     result = status(run, prior)
+    if run.get("checkpoint_recovery") and (recovery := _checkpoint_recovery(run, op.target)):
+        result["checkpoint_recovery"] = recovery
     if args.case_start is not None:
         result["evaluation_cases"] = case_page(run, args.case_start)
     if args.verify_aws_usage:

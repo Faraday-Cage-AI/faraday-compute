@@ -92,6 +92,129 @@ it("preserves an unexpected failure after the GPU stops", async () => {
         .toHaveTextContent("Missed scheduled start");
 });
 
+function capacityFailure() {
+    const run = managedRun("failed");
+    run.progress = {
+        provider_status: "capacity_unavailable",
+        reason: "No GPUs available. Try again.",
+        training: { steps: 64 },
+        artifact: { kind: "causal-lm" },
+    };
+    return run;
+}
+
+function independentCheck(passed: boolean) {
+    return {
+        state: "graded" as const,
+        parent_run_id: runId,
+        evaluation_run_id: sessionId,
+        recheck_score: {
+            run_id: sessionId,
+            gate_passed: passed,
+            passed: passed ? 14 : 9,
+            total: 14,
+            max_tokens: 32,
+        },
+    };
+}
+
+it.each([true, false])(
+    "opens a separate graded recheck on the original run, passed=%s",
+    async (passed) => {
+        const h = connectHarness(createHarness());
+        const parent = capacityFailure();
+        parent.checkpoint_recovery = independentCheck(passed);
+        parent.progress.capacity_retry = { run_id: sessionId };
+        const view = await show(h, runId, { [runId]: parent });
+        await expect
+            .element(
+                view.getByText(
+                    passed
+                        ? "Recheck · 14 / 14 · Gate passed"
+                        : "Recheck · 9 / 14 · Gate failed",
+                ),
+            )
+            .toBeVisible();
+        await expect
+            .element(view.getByText("32 output tokens max"))
+            .toBeVisible();
+        await expect.element(view.getByText("Original test")).toBeVisible();
+        await expect.element(view.getByText("Not run")).toBeVisible();
+        await expect
+            .element(view.getByText("No GPUs available. Try again."))
+            .not.toBeInTheDocument();
+        await expect
+            .element(
+                view.getByRole("button", {
+                    name: /Open retry session|Start inference|Try model/,
+                }),
+            )
+            .not.toBeInTheDocument();
+        await view.getByRole("button", { name: "View recheck" }).click();
+        expect(h.studio.detail?.key).toBe("managed-run:" + sessionId);
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it.each([
+    ["review_evaluation", 0, "Check evaluation cost"],
+    ["review_retry", 4, "Review GPU retry"],
+] as const)(
+    "takes %s to the exact saved model without submitting a job",
+    async (state, requests, name) => {
+        const h = connectHarness(createHarness());
+        h.studio.workspace!.workspace_role = "operator";
+        const run = capacityFailure();
+        run.request.serving_requests = requests;
+        run.checkpoint_recovery = { state, parent_run_id: runId };
+        const view = await show(h, runId, { [runId]: run });
+        await expect
+            .element(view.getByText(/Training saved the weights/))
+            .toBeVisible();
+        await view.getByRole("button", { name }).click();
+        expect(h.studio.detail?.key).toBe("trained-model:" + runId);
+        expect(h.studio.detail?.params?.section).toBe(
+            requests === 0 ? "evaluation-cost" : undefined,
+        );
+        expect(writesOf(h.calls)).toHaveLength(0);
+    },
+);
+
+it("drops a recovered grade when the same parent revision loses source access", async () => {
+    const h = connectHarness(createHarness());
+    const run = capacityFailure();
+    run.checkpoint_recovery = independentCheck(true);
+    const responses = { [runId]: run };
+    const view = await show(h, runId, responses);
+    const link = view.getByRole("button", { name: "View recheck" });
+    await expect.element(link).toBeVisible();
+    responses[runId] = capacityFailure();
+    await expect.poll(() => h.readTimers().length).toBe(1);
+    expect(await h.tick()).toBe(3000);
+    await expect.element(link).not.toBeInTheDocument();
+    await expect
+        .element(view.getByText("No GPUs available. Try again."))
+        .toBeVisible();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
+it("hides a detached recheck instead of applying it to the original run", async () => {
+    const h = connectHarness(createHarness());
+    const run = capacityFailure();
+    run.checkpoint_recovery = {
+        ...independentCheck(true),
+        evaluation_run_id: runId,
+    };
+    const view = await show(h, runId, { [runId]: run });
+    await expect
+        .element(view.getByText("No GPUs available. Try again."))
+        .toBeVisible();
+    await expect
+        .element(view.getByRole("button", { name: "View recheck" }))
+        .not.toBeInTheDocument();
+    expect(writesOf(h.calls)).toHaveLength(0);
+});
+
 it("opens the funded retry from a failed parent without resubmitting", async () => {
     const h = connectHarness(createHarness());
     const parent = managedRun("failed");

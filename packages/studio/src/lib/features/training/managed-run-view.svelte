@@ -9,6 +9,7 @@
 <script lang="ts">
     import { hasExport } from "../models/identity.ts";
     import { untrack } from "svelte";
+    import { checkpointRecovery } from "./checkpoint-recovery.ts";
     import { RunUpdates } from "./run-updates.ts";
     import McpLauncher from "#lib/features/developer/mcp-launcher.svelte";
     import CheckCircleIcon from "@lucide/svelte/icons/circle-check";
@@ -120,6 +121,25 @@
         epoch === studio.epoch &&
         studio.connected &&
         studio.detail?.key === key;
+
+    // Only this open detail read has checked access to any separate evaluation.
+    // Listing the same revision does not refresh that evidence.
+    const recovery = $derived(
+        current() && !live && own && run && own.revision === run.revision
+            ? checkpointRecovery(own)
+            : null,
+    );
+
+    const canReview = $derived(
+        studio.workspace?.workspace_role === "admin" ||
+            studio.workspace?.workspace_role === "operator",
+    );
+    const reviewEvaluation = $derived(
+        canReview && recovery?.state === "review_evaluation",
+    );
+    const reviewRetry = $derived(
+        canReview && recovery?.state === "review_retry",
+    );
 
     async function recheckBudget() {
         await refreshManagedRuns(studio);
@@ -269,7 +289,7 @@
                     {timestamp(run.updated_at)}
                 </span>
             </div>
-            <p>{managedRunMessage(run)}</p>
+            <p>{managedRunMessage(run, recovery?.state === "graded")}</p>
             {#if run.serving_from && !run.stop_requested && managedActive(run) && timing.length}
                 <dl
                     aria-label="Session timing"
@@ -283,7 +303,33 @@
                     {/each}
                 </dl>
             {/if}
-            {#if run.phase === "failed" && progress.capacity_retry && "run_id" in progress.capacity_retry}
+            {#if recovery?.state === "graded"}
+                {@const score = recovery.recheck_score}
+                <div
+                    role="group"
+                    aria-label="Separate evaluation"
+                    class="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
+                >
+                    <div>
+                        <p class="font-medium tabular-nums">
+                            Recheck · {score.passed} / {score.total} · {score.gate_passed
+                                ? "Gate passed"
+                                : "Gate failed"}
+                        </p>
+                        <p class="text-xs text-muted-foreground">
+                            {score.max_tokens} output tokens max
+                        </p>
+                    </div>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        onclick={() =>
+                            openManagedRun(studio, { id: score.run_id })}
+                    >
+                        View recheck
+                    </Button>
+                </div>
+            {:else if run.phase === "failed" && progress.capacity_retry && "run_id" in progress.capacity_retry}
                 {@const session = progress.capacity_retry.run_id}
                 <div>
                     <Button
@@ -294,7 +340,7 @@
                         Open retry session
                     </Button>
                 </div>
-            {:else if progress.reason && !progress.capacity_retry && !managedStopMessage(run) && !(run.phase === "evaluation_failed" && progress.reason === "Held-out evaluation did not pass")}
+            {:else if progress.reason && !recovery && !progress.capacity_retry && !managedStopMessage(run) && !(run.phase === "evaluation_failed" && progress.reason === "Held-out evaluation did not pass")}
                 <Alert.Root
                     variant={run.phase === "stopped" &&
                     progress.reason === "Stopped by request"
@@ -329,7 +375,9 @@
                                     class="size-3.5 text-success"
                                 />
                             {/if}
-                            {stage.label}
+                            {stage.label === "Evaluation" && recovery
+                                ? "Original test"
+                                : stage.label}
                         </small>
                         <strong
                             class={cn(
@@ -337,7 +385,9 @@
                                 missed && "text-destructive",
                             )}
                         >
-                            {stage.value}
+                            {stage.label === "Evaluation" && recovery
+                                ? "Not run"
+                                : stage.value}
                         </strong>
                     </li>
                 {/each}
@@ -415,15 +465,26 @@
                     {/if}
                     {#if hasExport(run)}
                         <Button
-                            variant="outline"
+                            variant={reviewEvaluation || reviewRetry
+                                ? "default"
+                                : "outline"}
+                            class="h-auto max-w-full whitespace-normal"
                             onclick={() =>
-                                openTrainedModel(studio, {
-                                    id: run.id,
-                                    name: run.request?.name,
-                                    base_model: run.request?.model,
-                                })}
+                                openTrainedModel(
+                                    studio,
+                                    {
+                                        id: run.id,
+                                        name: run.request?.name,
+                                        base_model: run.request?.model,
+                                    },
+                                    { reviewEvaluation },
+                                )}
                         >
-                            {#if run.phase === "failed" && progress.provider_status === "capacity_unavailable" && run.request?.serving_requests === 0 && !progress.evaluation}
+                            {#if reviewEvaluation}
+                                Check evaluation cost
+                            {:else if reviewRetry}
+                                Review GPU retry
+                            {:else if !recovery && run.phase === "failed" && progress.provider_status === "capacity_unavailable" && run.request?.serving_requests === 0 && !progress.evaluation}
                                 View saved model and evaluation
                             {:else}
                                 View saved model

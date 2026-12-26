@@ -14,6 +14,7 @@ import {
     timestamp,
     type StatusTone,
 } from "#lib/format/index.ts";
+import { capacityExport } from "./checkpoint-recovery.ts";
 import { recordName } from "#lib/features/models/identity.ts";
 import type { Studio } from "#lib/state/studio.svelte.ts";
 import type { Detail } from "#lib/state/types.ts";
@@ -115,7 +116,10 @@ export function managedStatusLabel(run: Partial<ManagedRun>): string {
             : "Requests blocked";
     }
     const phase = run.phase ?? "";
-    if (phase === "failed" && run.progress?.capacity_retry)
+    if (
+        phase === "failed" &&
+        (run.progress?.capacity_retry || capacityExport(run))
+    )
         return "GPU unavailable";
     const state = run.progress?.provider_status;
     if (phase === "training" || phase === "candidate") {
@@ -562,10 +566,13 @@ export function managedStopMessage(
 }
 
 /** The sentence under the run's status, explaining what happens now. */
-export function managedRunMessage(run: Partial<ManagedRun>): string {
+export function managedRunMessage(
+    run: Partial<ManagedRun>,
+    rechecked = false,
+): string {
     const phase = run.phase ?? "";
     const retry = run.progress?.capacity_retry;
-    if (phase === "failed" && retry) {
+    if (phase === "failed" && retry && !rechecked) {
         if ("run_id" in retry)
             return run.workflow?.serving_requests === 0
                 ? "Training finished. Open the retry to check the private evaluation. Inference stays off."
@@ -578,6 +585,8 @@ export function managedRunMessage(run: Partial<ManagedRun>): string {
             review: "The retry could not be approved. Review the saved model and current limits.",
         }[retry.blocked];
     }
+    if (capacityExport(run))
+        return "Training saved the weights. AWS had no GPU for the original evaluation.";
     const stopped = managedStopMessage(run);
     if (stopped) return stopped;
     if (run.evaluation_only && phase === "stopped" && run.progress?.evaluation)

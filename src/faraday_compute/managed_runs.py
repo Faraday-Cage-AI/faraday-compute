@@ -1424,11 +1424,22 @@ class ManagedRuns:
                 run["request_state"] = ModelInventory(self).serving(db, row, True)["state"]
         return run
 
-    def get(self, identifier, compare_to=None, *, include_cases=False):
+    def get(self, identifier, compare_to=None, *, include_cases=False, include_recovery=False):
         with self.store.connection() as db:
             db.execute("BEGIN")
             row = self.journal.get(identifier, db)
             run = self._snapshot(db, row)
+            if include_recovery and row["phase"] == "failed":
+                from .model_inventory import ModelInventory
+
+                if recovery := ModelInventory(self).checkpoint_recovery(row, db):
+                    run["checkpoint_recovery"] = recovery
+                    # Keep the provider failure as history. Its old retry advice
+                    # can contradict a completed check or a saved-model review.
+                    run["progress"]["reason"] = "AWS had no GPU for the original evaluation."
+                    run["next_action"] = (
+                        "view_recheck" if recovery["state"] == "graded" else recovery["state"]
+                    )
             synthetic = row.get("source", {}).get("evidence_kind") == "synthetic"
             if (
                 include_cases

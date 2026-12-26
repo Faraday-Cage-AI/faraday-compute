@@ -661,7 +661,7 @@ def inspect_run(identifier):
     return (
         "Check this run",
         "Report the phase, evaluation score and required score, errors and serving status. "
-        "Explain any blocker before suggesting another run.",
+        "Follow any saved checkpoint recheck separately before suggesting another run.",
         "training",
         [("training_status", {"run_id": str(identifier)})],
     )

@@ -66,11 +66,13 @@
     let {
         model,
         scored,
+        reviewOnOpen = false,
         handoff,
         pair,
     }: {
         model: TrainedModel;
         scored: boolean;
+        reviewOnOpen?: boolean;
         handoff?: { seconds: number; fingerprint: string; close: () => void };
         pair?: {
             qualifier?: string;
@@ -137,9 +139,10 @@
     const name = (t: Target) => (t === "base" ? "base model" : "checkpoint");
 
     onMount(() => {
-        // The pair view mounts this panel only after a user selects one side.
+        // A user selected a comparison side or requested a fresh estimate.
+        // A direct run link never approves a job or skips the current model checks.
         if (
-            (pair || (first && handoff)) &&
+            (pair || (first && (handoff || reviewOnOpen))) &&
             available?.checkpoint &&
             !studio.managed.pending
         )

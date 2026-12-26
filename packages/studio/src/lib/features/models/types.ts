@@ -1,4 +1,7 @@
-import type { ManagedEvaluationResult } from "#lib/features/training/types.ts";
+import type {
+    ManagedEvaluationResult,
+    RecheckScore,
+} from "#lib/features/training/types.ts";
 
 /** Whether the model can take inference requests now, and why not. */
 export interface TrainedModelServing {
@@ -100,13 +103,7 @@ export interface TrainedModel {
     };
     evaluation_run_id?: string;
     /** A separate receipt for an export whose original run could not be graded. */
-    recheck_score?: {
-        run_id: string;
-        passed: number;
-        total: number;
-        gate_passed: boolean;
-        max_tokens: number;
-    };
+    recheck_score?: RecheckScore;
     /** A fresh, gated session may retry an AWS provisioning failure. */
     capacity_retry?: {
         serving_seconds: number;

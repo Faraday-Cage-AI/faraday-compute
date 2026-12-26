@@ -210,6 +210,14 @@ export interface ManagedEvaluationResult {
     [key: string]: unknown;
 }
 
+export type RecheckScore = {
+    run_id: string;
+    passed: number;
+    total: number;
+    gate_passed: boolean;
+    max_tokens: number;
+};
+
 /** What the worker has reported so far. Every part appears once it exists. */
 export interface ManagedProgress {
     training?: {
@@ -349,6 +357,17 @@ export interface EvaluationCase {
 }
 
 export interface ManagedRun extends WarmSchedule {
+    /** Independent checkpoint evidence, never an original evaluation or serving gate. */
+    checkpoint_recovery?: {
+        parent_run_id: string;
+    } & (
+        | { state: "review_evaluation" | "review_retry" }
+        | {
+              state: "graded";
+              evaluation_run_id: string;
+              recheck_score: RecheckScore;
+          }
+    );
     evaluation_cases?: EvaluationCase[];
     gpu_rates?: ManagedComputeRate["gpu_rates"];
     customer_compute?: CustomerCompute;
