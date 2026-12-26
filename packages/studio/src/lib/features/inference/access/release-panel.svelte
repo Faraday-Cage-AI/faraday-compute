@@ -8,10 +8,12 @@
     import { fundingBlock } from "../funding.ts";
     import type { InferenceAlias, InferenceEndpoint } from "../types.ts";
     import { aliasTargets } from "./aliases.ts";
+    import ReleaseAccess from "./release-access.svelte";
     import ReleaseEvidence from "./release-evidence.svelte";
     import ReleaseReceipts from "./release-receipts.svelte";
     import ReleaseTiming from "./release-timing.svelte";
     import {
+        blocksAdvance,
         changeLabel,
         field,
         nextStage,
@@ -68,6 +70,10 @@
     const receipt = $derived(submission?.receipt);
     const stage = $derived(record?.observed);
     const health = $derived(record?.health);
+    const access = $derived(
+        review?.plan.application_access ?? record?.application_access,
+    );
+    const accessBlocked = $derived(blocksAdvance(access, stage?.percent ?? 0));
     const fundingIssue = $derived.by(() => {
         if (stage) {
             const scope = record?.monthly_blocker;
@@ -198,6 +204,7 @@
     }
     function preview(action: Action) {
         if (stale || !record || !valid || review) return;
+        if (action === "advance" && accessBlocked) return;
         const body: Proposal = {
             action,
             id: crypto.randomUUID(),
@@ -383,6 +390,9 @@
                     {/if}
                 </div>
             {/if}
+            {#if access}
+                <ReleaseAccess {access} blocked={accessBlocked} {busy} />
+            {/if}
             {#if fundingIssue}
                 <p role="status" class="text-sm">
                     {fundingIssue}
@@ -430,8 +440,7 @@
                     {:else}
                         <p>
                             Route {plan.percent}% of new requests to the
-                            candidate. Check that applications have access to
-                            both models. Denied requests will fail.
+                            candidate. Check both grants for new callers.
                         </p>
                     {/if}
                     <ReleaseEvidence stage={plan} />
@@ -630,6 +639,7 @@
                             !valid ||
                             !record.enabled ||
                             !!awaitingReceipt ||
+                            accessBlocked ||
                             Boolean(health?.blockers.length) ||
                             !!confirming}
                         onclick={() => preview(stage ? "advance" : "shadow")}
