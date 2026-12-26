@@ -116,7 +116,8 @@
     {#if others.length > pageSize}
         <div class="flex flex-wrap items-center gap-2 text-xs">
             <span class="mr-auto">
-                {offset + 1}–{end} of {others.length} results
+                {end === offset + 1 ? end : offset + 1 + "–" + end} of {others.length}
+                results
             </span>
             <Button
                 size="sm"

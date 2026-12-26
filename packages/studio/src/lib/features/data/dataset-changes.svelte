@@ -104,9 +104,13 @@
     onDestroy(() => {
         version++;
     });
+    function changeSelection() {
+        offset = 0;
+        reset();
+    }
     function swap() {
         [before, after] = [after, before];
-        reset();
+        changeSelection();
     }
     function inspect(choice: (typeof choices)[number]) {
         after = choices.indexOf(choice);
@@ -219,7 +223,7 @@
                         aria-label="Baseline result"
                         title={choices[before]?.label}
                         bind:value={before}
-                        onchange={reset}
+                        onchange={changeSelection}
                     >
                         {#each choices as choice, i (i)}
                             <NativeSelect.Option value={i}>
@@ -243,7 +247,7 @@
                         aria-label="Candidate result"
                         title={choices[after]?.label}
                         bind:value={after}
-                        onchange={reset}
+                        onchange={changeSelection}
                     >
                         {#each choices as choice, i (i)}
                             <NativeSelect.Option value={i}>
@@ -269,11 +273,13 @@
                         size="sm"
                         variant="outline"
                         disabled={loading}
-                        onclick={() => compare(0)}
+                        onclick={() => compare(offset)}
                     >
-                        {others.length <= pageSize
-                            ? "Compare all to baseline"
-                            : "Compare to baseline"}
+                        {offset > 0 && !summary
+                            ? "Back to comparison"
+                            : others.length <= pageSize
+                              ? "Compare all to baseline"
+                              : "Compare to baseline"}
                     </Button>
                 {/if}
                 {before === after

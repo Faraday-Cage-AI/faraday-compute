@@ -1394,3 +1394,92 @@ it("matches saved results by run, separates pacing and switches request-cost bas
         .element(page.getByRole("region", { name: "Task changes" }))
         .not.toBeInTheDocument();
 });
+
+it("returns to the inspected baseline page and rereads its prices", async () => {
+    const model = run.rows[0];
+    const h = await show({
+        scores: Array.from({ length: 7 }, (_, n) => ({
+            ...run,
+            id: "run-" + n,
+            rows: [model, { ...model, endpoint: "alternate" }],
+        })),
+    });
+    const calls: string[][] = [];
+    const original = h.route;
+    h.route = async (path, ...args) => {
+        const prefix =
+            "/v1/environments/datasets/" + datasetId + "/benchmarks/";
+        if (!path.startsWith(prefix)) return original!(path, ...args);
+        const query = new URLSearchParams(path.split("?")[1]);
+        const endpoints = query.getAll("candidate");
+        const runs = query.getAll("candidate_run_id");
+        calls.push(runs);
+        const common = {
+            run_id: "run-0",
+            baseline: model.endpoint,
+            dataset_id: datasetId,
+            comparison_group: "abc",
+            model_requests_made: 0,
+            unique_tasks: 37,
+            trials: 37,
+            baseline_requests_per_minute: null,
+            warmup_trials_per_model: 0,
+            cost_scope: "recorded_model_charges",
+            includes_full_operating_cost: false,
+            provider_verified: false,
+        };
+        const equal = (v: number | string) => ({
+            baseline: v,
+            candidate: v,
+            delta: typeof v === "string" ? "0" : 0,
+        });
+        const rows = runs.map((candidate_run_id, i) => ({
+            candidate_run_id,
+            candidate: endpoints[i],
+            candidate_requests_per_minute: null,
+            counts: { both_passed: 36, both_missed: 1, fixed: 0, regressed: 0 },
+            metrics: {
+                pass_rate: equal(model.pass_rate),
+                tokens: equal(model.tokens),
+                p50_ms: equal(model.p50_ms),
+                p95_ms: equal(model.p95_ms),
+                recorded_usd: equal(model.recorded_usd),
+                usd_per_correct: equal(model.usd_per_correct),
+            },
+        }));
+        return h.response(
+            200,
+            path.includes("/changes?")
+                ? {
+                      ...common,
+                      ...rows[0],
+                      items: [
+                          {
+                              task_id: "missing",
+                              repetition: 1,
+                              category: "both_missed",
+                              before: "incorrect",
+                              after: "incorrect",
+                          },
+                      ],
+                  }
+                : { ...common, rows },
+        );
+    };
+    await page.getByText("Compare task outcomes").click();
+    const btn = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+    await btn("Compare to baseline").click();
+    const summary = page.getByRole("region", { name: "Changes from baseline" });
+    await summary.getByRole("button", { name: "Next" }).click();
+    await expect.element(summary).toHaveTextContent("13 of 13 results");
+    await summary.getByRole("button", { name: /Inspect / }).click();
+    await expect
+        .element(page.getByRole("region", { name: "Task changes" }))
+        .toBeVisible();
+    await btn("Back to comparison").click();
+    await expect.element(summary).toHaveTextContent("13 of 13 results");
+    expect(calls.slice(1)).toEqual([["run-6"], ["run-6"], ["run-6"]]);
+    await btn("Swap models").click();
+    await expect.element(btn("Compare to baseline")).toBeVisible();
+});
