@@ -1683,7 +1683,6 @@
     let settingsOpen = $state(false);
     let toolsOpen = $state(false);
     // Kept across quotes, so changing a setting does not fold the cost detail.
-    let coverOpen = $state(false);
     const fillGaps = $derived(
         !evalOnly &&
             !!dataset &&
@@ -3117,10 +3116,7 @@
                         {maximum(quote)}
                     </p>
                     <p class="mt-1 text-sm text-muted-foreground">
-                        {local ? "Test budget" : "Maximum"} · {model}{method !==
-                            "reward" && quote.request.serving_requests
-                            ? " · Inference starts if it passes"
-                            : ""}
+                        {local ? "Test budget · " : ""}{model}
                     </p>
                 </div>
                 {#if method !== "reward" && quote.raw_order_review?.min_score === null}
@@ -3164,118 +3160,6 @@
                         <p>After evaluation the GPU shuts down.</p>
                     {/if}
                 {/if}
-                <details
-                    class="mt-4 text-sm"
-                    open={coverOpen || !!quote.saved_model}
-                    ontoggle={(e) => (coverOpen = e.currentTarget.open)}
-                >
-                    <summary class="cursor-pointer text-muted-foreground">
-                        What this covers
-                    </summary>
-                    <div
-                        class="mt-3 grid gap-3 rounded-lg border bg-muted/30 p-4 sm:grid-cols-2"
-                    >
-                        <div>
-                            <strong>
-                                {methodLabel[method]} · {quote.request.recipe
-                                    .max_steps} steps
-                            </strong>
-                            {#if method === "reward"}
-                                <p>
-                                    Scores answer pairs. Review the separate
-                                    GRPO run after the reward model is ready.
-                                </p>
-                            {:else if quote.raw_order_review}
-                                <p>
-                                    Every order in the held-out tests is
-                                    checked.
-                                </p>
-                            {:else if quote.request.serving_requests === 0}
-                                <p>
-                                    Run {wording
-                                        ? "all " +
-                                          quote.request.evaluation.max_samples
-                                        : "the"} held-out tests and shut down the
-                                    GPU. Start inference later from Models if the
-                                    model passes.
-                                </p>
-                            {:else}
-                                {@const tested = Math.min(
-                                    dataset.counts?.test ?? 0,
-                                    quote.request.evaluation.max_samples,
-                                )}
-                                <p>
-                                    {dataset.metric === "json_match"
-                                        ? "JSON comparison"
-                                        : "Exact match"} on up to {tested} held-out
-                                    {tested === 1 ? "example" : "examples"}.
-                                    Inference requires at least
-                                    {Math.round(
-                                        quote.request.evaluation.min_score *
-                                            100,
-                                    )}% with no test errors.
-                                </p>
-                            {/if}
-                            {#if (quote.request.recipe.method === "sft" || quote.request.recipe.method === "dpo") && dataset.metric === "exact_match" && !quote.raw_order_review}
-                                <p class="mt-2">
-                                    Exact match can fail a good paraphrase.
-                                    Choose Compare replies blind to judge the
-                                    wording on development questions.
-                                </p>
-                            {/if}
-                        </div>
-                        <div>
-                            <strong>
-                                {local
-                                    ? "Test budget · no external charges"
-                                    : "Budget hold"}
-                            </strong>
-                            <p>
-                                {managedMoney(quote.compute_hold_usd)} compute
-                                {#if method !== "reward" && quote.request.serving_requests}
-                                    {@const count =
-                                        quote.request.serving_requests}
-                                    {` + ${managedMoney(quote.inference_hold_usd)} for ${count} ${count === 1 ? "request" : "requests"}.`}
-                                {/if}
-                            </p>
-                            {#if method !== "reward" && !quote.request.serving_requests}
-                                <p>
-                                    No inference hold. Startup, evaluation and
-                                    cleanup are included.
-                                </p>
-                            {:else if method !== "reward"}
-                                <p>
-                                    Stops after {quote.request.serving_seconds /
-                                        60} minutes{quote.idle_seconds
-                                        ? " or " +
-                                          quote.idle_seconds / 60 +
-                                          " minutes idle"
-                                        : ""}.
-                                </p>
-                            {/if}
-                        </div>
-                    </div>
-                    {#if quote.workflow}
-                        <div class="mt-3">
-                            <RunPlan
-                                customer={quote.customer_compute}
-                                rates={quote.gpu_rates}
-                                pricing={quote.training_pricing}
-                                instance={quote.request.instance_type}
-                                plan={retrySelected && retryOffer
-                                    ? retryOffer.workflow
-                                    : quote.workflow}
-                                match={quote.saved_model}
-                                onleave={close}
-                                action={quote.next_action}
-                                onreview={(run) => {
-                                    close();
-                                    openManagedRun(studio, run);
-                                }}
-                            />
-                        </div>
-                    {/if}
-                </details>
                 {#if quote.customer_compute}
                     <p class="mt-3 text-sm">
                         {displayAccount(quote.customer_compute)} · Estimates exclude
@@ -3393,12 +3277,121 @@
             {/if}
             <details
                 class="group mt-4 border-t pt-3"
-                open={settingsOpen || !!settingsIssue}
+                open={settingsOpen || !!settingsIssue || !!quote?.saved_model}
                 ontoggle={(e) => (settingsOpen = e.currentTarget.open)}
             >
                 <summary class="cursor-pointer text-sm font-medium">
                     Settings
                 </summary>
+                {#if quote}
+                    <div class="text-sm">
+                        <div
+                            class="mt-3 grid gap-3 rounded-lg border bg-muted/30 p-4 sm:grid-cols-2"
+                        >
+                            <div>
+                                <strong>
+                                    {methodLabel[method]} · {quote.request
+                                        .recipe.max_steps} steps
+                                </strong>
+                                {#if method === "reward"}
+                                    <p>
+                                        Scores answer pairs. Review the separate
+                                        GRPO run after the reward model is
+                                        ready.
+                                    </p>
+                                {:else if quote.raw_order_review}
+                                    <p>
+                                        Every order in the held-out tests is
+                                        checked.
+                                    </p>
+                                {:else if quote.request.serving_requests === 0}
+                                    <p>
+                                        Run {wording
+                                            ? "all " +
+                                              quote.request.evaluation
+                                                  .max_samples
+                                            : "the"} held-out tests and shut down
+                                        the GPU. Start inference later from Models
+                                        if the model passes.
+                                    </p>
+                                {:else}
+                                    {@const tested = Math.min(
+                                        dataset.counts?.test ?? 0,
+                                        quote.request.evaluation.max_samples,
+                                    )}
+                                    <p>
+                                        {dataset.metric === "json_match"
+                                            ? "JSON comparison"
+                                            : "Exact match"} on up to {tested} held-out
+                                        {tested === 1 ? "example" : "examples"}.
+                                        Inference requires at least
+                                        {Math.round(
+                                            quote.request.evaluation.min_score *
+                                                100,
+                                        )}% with no test errors.
+                                    </p>
+                                {/if}
+                                {#if (quote.request.recipe.method === "sft" || quote.request.recipe.method === "dpo") && dataset.metric === "exact_match" && !quote.raw_order_review}
+                                    <p class="mt-2">
+                                        Exact match can fail a good paraphrase.
+                                        Choose Compare replies blind to judge
+                                        the wording on development questions.
+                                    </p>
+                                {/if}
+                            </div>
+                            <div>
+                                <strong>
+                                    {local
+                                        ? "Test budget · no external charges"
+                                        : "Budget hold"}
+                                </strong>
+                                <p>
+                                    {managedMoney(quote.compute_hold_usd)} compute
+                                    {#if method !== "reward" && quote.request.serving_requests}
+                                        {@const count =
+                                            quote.request.serving_requests}
+                                        {` + ${managedMoney(quote.inference_hold_usd)} for ${count} ${count === 1 ? "request" : "requests"}.`}
+                                    {/if}
+                                </p>
+                                {#if method !== "reward" && !quote.request.serving_requests}
+                                    <p>
+                                        No inference hold. Startup, evaluation
+                                        and cleanup are included.
+                                    </p>
+                                {:else if method !== "reward"}
+                                    <p>
+                                        Stops after {quote.request
+                                            .serving_seconds / 60} minutes{quote.idle_seconds
+                                            ? " or " +
+                                              quote.idle_seconds / 60 +
+                                              " minutes idle"
+                                            : ""}.
+                                    </p>
+                                {/if}
+                            </div>
+                        </div>
+                        {#if quote.workflow}
+                            <div class="mt-3">
+                                <RunPlan
+                                    customer={quote.customer_compute}
+                                    rates={quote.gpu_rates}
+                                    pricing={quote.training_pricing}
+                                    instance={quote.request.instance_type}
+                                    plan={retrySelected && retryOffer
+                                        ? retryOffer.workflow
+                                        : quote.workflow}
+                                    match={quote.saved_model}
+                                    onleave={close}
+                                    action={quote.next_action}
+                                    onreview={(run) => {
+                                        close();
+                                        openManagedRun(studio, run);
+                                    }}
+                                />
+                            </div>
+                        {/if}
+                    </div>
+                {/if}
                 <p class="mt-3 text-sm text-muted-foreground">{reason}</p>
                 {#if canUseQuick}
                     <label class="mt-4 flex items-start gap-2 text-sm">
