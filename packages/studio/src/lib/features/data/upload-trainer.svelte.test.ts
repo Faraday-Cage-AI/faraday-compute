@@ -346,7 +346,6 @@ const button = (name: string) =>
 const unfold = (name: string) => page.getByText(name, { exact: true }).click();
 const openSettings = () => unfold("Settings");
 const openTools = () => unfold("More examples and comparisons");
-const openDetails = () => unfold("What this covers");
 const pick = () =>
     page
         .getByLabelText(/CSV, TSV/)
@@ -574,7 +573,7 @@ it("explains the limit of exact grading before supervised training", async () =>
     const { h, pick, check } = savedCluster();
     await pick();
     await check.click();
-    await openDetails();
+    await openSettings();
     await expect
         .element(page.getByText("Exact match can fail a good paraphrase."))
         .toBeVisible();
@@ -589,7 +588,7 @@ it("keeps reviewed preferences as pairs for the DPO quote", async () => {
     const { h, pick, check } = savedCluster(true);
     await pick();
     await check.click();
-    await openDetails();
+    await openSettings();
     await expect
         .element(page.getByText(/Exact match can fail a good paraphrase/))
         .toBeVisible();
@@ -1229,7 +1228,6 @@ it("saves and stops on a customer GPU pool without silently adding requests", as
     const choice = page.getByLabelText("After evaluation");
     await openSettings();
     await choice.selectOptions("0");
-    await openDetails();
     await expect.element(page.getByText(/No inference hold/)).toBeVisible();
     await expect.element(choice).toHaveValue("0");
     await page.getByLabelText("Time limit per stage").selectOptions("600");
@@ -1923,7 +1921,6 @@ it("re-quotes each GPU stop choice and submits exactly the reviewed limit", asyn
     await expect.element(choice).toBeEnabled();
     await openSettings();
     await choice.selectOptions("4");
-    await openDetails();
     await expect.element(page.getByText(/for 4 requests/)).toBeVisible();
     await expect.element(choice).toHaveValue("4");
     await expect
@@ -1994,7 +1991,7 @@ it("refreshes changed GPU prices without saving the uploaded data twice", async 
     expect(refreshes).toBe(1);
     await button("Review run").click();
     await expect.element(start).toBeEnabled();
-    await openDetails();
+    await openSettings();
     await page.getByText(/^GPU prices ·/).click();
     await expect
         .element(page.getByText(/ml.g5.xlarge · Training \$1\.5\/h/))
@@ -2072,7 +2069,7 @@ it.each([false, true])(
             await expect.element(start).not.toBeInTheDocument();
             return;
         }
-        await openDetails();
+        await openSettings();
         await expect.element(page.getByText(/for 2 requests/)).toBeVisible();
         await start.click();
         const submitted = posts().filter((c) => c.path === "/v1/managed-runs");
@@ -2186,7 +2183,7 @@ it("uses pairs for DPO and prices the reward step separately before RLHF", async
     });
     expect(writes()[1]).toMatchObject({ method: "dpo", model: "preference" });
     await page.getByLabelText("Training method").selectOptions("reward");
-    await openDetails();
+    await openSettings();
     await expect.element(page.getByText(/RLHF step 1/)).toBeVisible();
     expect(writes()[2]).toMatchObject({
         method: "reward",
@@ -2673,7 +2670,7 @@ it("shows the plan at capacity and requires a separate start after rechecking", 
         )
         .toBeVisible();
     await expect.element(button("Start training")).not.toBeInTheDocument();
-    await openDetails();
+    await openSettings();
     await page.getByText("Run plan · $2.69 limit").click();
     await expect
         .element(page.getByText("$1.17", { exact: true }))
