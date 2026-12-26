@@ -20,17 +20,31 @@
         p95_ms: "p95 latency",
         tokens: "Tokens",
         recorded_usd: "Charges",
+        warmup_usd: "Warm-up charges",
+        measured_usd: "Scored request charges",
         usd_per_correct: "Cost / correct",
+        measured_usd_per_correct: "After warm-up / correct",
     } as const;
     type Key = keyof typeof labels;
-    const keys = Object.keys(labels) as Key[];
+    const keys = $derived(
+        (Object.keys(labels) as Key[]).filter((key) => metrics[key]),
+    );
+    const split = $derived(warmups > 0 && !!metrics.measured_usd_per_correct);
+    const reversal = $derived(
+        split &&
+            Number(metrics.usd_per_correct.delta) *
+                Number(metrics.measured_usd_per_correct?.delta) <
+                0,
+    );
     // At phone widths a wrapped digit can change the apparent price. Keep
     // all three values together in a column when a price needs more room.
     const longPrices = $derived(
-        (["recorded_usd", "usd_per_correct"] as const).some((key) =>
-            Object.values(metrics[key]).some(
-                (value) => format(key, value, true).length > 9,
-            ),
+        keys.some(
+            (key) =>
+                key.includes("usd") &&
+                Object.values(metrics[key]!).some(
+                    (value) => format(key, value, true).length > 9,
+                ),
         ),
     );
 
@@ -63,6 +77,17 @@
     }
 </script>
 
+{#if reversal}
+    <p class="text-sm font-medium">
+        The candidate costs {Number(metrics.usd_per_correct.delta) > 0
+            ? "less"
+            : "more"} per correct answer after warm-up and {Number(
+            metrics.usd_per_correct.delta,
+        ) > 0
+            ? "more"
+            : "less"} with warm-ups included.
+    </p>
+{/if}
 {#if baselineLimit || candidateLimit}
     <p class="text-xs text-muted-foreground">
         Latency includes waits for request limits.
@@ -90,7 +115,7 @@
         </thead>
         <tbody>
             {#each keys as key (key)}
-                {@const metric = metrics[key]}
+                {@const metric = metrics[key]!}
                 {@const better =
                     metric.delta != null &&
                     (!key.endsWith("_ms") ||
@@ -100,10 +125,15 @@
                         : Number(metric.delta) < 0)}
                 <tr
                     class="border-t"
-                    class:stack={longPrices &&
-                        (key === "recorded_usd" || key === "usd_per_correct")}
+                    class:stack={longPrices && key.includes("usd")}
                 >
-                    <th scope="row" class="text-left">{labels[key]}</th>
+                    <th scope="row" class="text-left">
+                        {split && key === "recorded_usd"
+                            ? "Total charges"
+                            : split && key === "usd_per_correct"
+                              ? "Total / correct"
+                              : labels[key]}
+                    </th>
                     <td data-label="Baseline">
                         {format(key, metric.baseline)}
                     </td>
@@ -126,9 +156,14 @@
     </table>
 </div>
 <p class="text-xs text-muted-foreground">
-    Accuracy changes use percentage points. Charges cover model requests{warmups
-        ? ", including warm-ups"
-        : ""} only. A dash means unavailable.
+    Accuracy changes use percentage points. Charges cover model requests only.
+    {#if split}
+        Totals include {warmups} warm-up {warmups === 1 ? "trial" : "trials"} per
+        model. After warm-up uses scored requests only.
+    {:else if warmups}
+        Totals include warm-ups.
+    {/if}
+    A dash means unavailable.
 </p>
 
 <style>

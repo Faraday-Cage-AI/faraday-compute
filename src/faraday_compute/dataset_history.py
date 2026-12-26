@@ -1,5 +1,6 @@
 """Read saved comparison evidence for one immutable dataset, without resolving live endpoints."""
 
+from .environment_metrics import attributed_trials, per_pass, request_spend
 from .source_data import encode, sha
 
 
@@ -47,16 +48,39 @@ def _group(plan, manifest):
     )
 
 
-def _row(report, row):
+def _phase_costs(row, entries, verified):
+    """Warm-ups exercise the endpoint but never contribute to the pass count."""
+    if not row["warmup_trials"]:
+        return {}
+
+    def charge(phase):
+        if not verified or not row["complete"]:
+            return None
+        requests = [entry for entry in entries if entry.get("phase") == phase]
+        return request_spend(requests, tokens=False) if requests else None
+
+    warmup, measured = charge("warmup"), charge("measured")
+    return {
+        "warmup_usd": f"{warmup:.6f}" if warmup is not None else None,
+        "measured_usd": f"{measured:.6f}" if measured is not None else None,
+        "measured_usd_per_correct": per_pass(measured, row["passed"])
+        if measured is not None and row["passed"]
+        else None,
+    }
+
+
+def _row(report, row, verified):
     model = row["model"]
     contract = report["plan"].get("model_contracts", {}).get(model, {})
     costs = row["model_cost"]
-    usage = [
-        (e.get("usage") or {}).get("total_tokens")
+    entries = [
+        e
         for e in report["request_evidence"]
         if e["endpoint"] == model
         and (not report["plan"]["spec"].get("prompt_search") or e["batch_id"] == 0)
-        and e["status"] != "blocked"
+    ]
+    usage = [
+        (e.get("usage") or {}).get("total_tokens") for e in entries if e["status"] != "blocked"
     ]
     tokens = (
         sum(usage)
@@ -92,6 +116,7 @@ def _row(report, row):
         "usd_per_correct": costs["usd_per_passed_task"],
         "estimated_tokens_usd": row["token_estimate"]["total_usd"],
         "charge_complete": costs["complete"],
+        **_phase_costs(row, entries, verified),
     }
 
 
@@ -101,6 +126,12 @@ def _summary(service, report, manifest):
     group = None
     if plan.get("approval_digest") and plan["approval_digest"] == service.approval_digest(plan):
         group = _group(plan, manifest)
+    rows = report["comparison_metrics"]["rows"]
+    verified = (
+        group is not None
+        and any(row["warmup_trials"] and row["complete"] for row in rows)
+        and attributed_trials(report)
+    )
     return {
         "id": report["id"],
         "created_at": report["created_at"],
@@ -115,7 +146,7 @@ def _summary(service, report, manifest):
         "metric": manifest["metric"],
         "grader": plan.get("protocol_contract", {}).get("runtime_sha256"),
         "original_prompt_only": bool(spec.get("prompt_search")),
-        "rows": [_row(report, row) for row in report["comparison_metrics"]["rows"]],
+        "rows": [_row(report, row, verified) for row in rows],
     }
 
 

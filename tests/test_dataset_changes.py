@@ -10,6 +10,84 @@ from test_workflow_costs import reconcile
 from test_workspace_mcp import operator, refused, stdio, tool
 
 from faraday_compute.environment_models import EnvironmentBenchmark
+from faraday_compute.inference_budget import ReconcileCharge
+
+
+def test_warmup_can_reverse_the_price_order(comparison, wire, settings):
+    """Re-read one ledger, including corrections, without issuing another request."""
+    service, env, dataset, _ = comparison
+    spec = EnvironmentBenchmark(
+        models=["large", "small"], protocol="direct_answer", max_cases=4, warmup_cases=1
+    )
+    report = service.run(env, spec)
+    run = report["id"]
+    query = dict(run_id=run, baseline="large", candidate_run_id=run, candidate="small")
+    assert len(wire["requests"]) == 10
+
+    def charge(entry, value):
+        service.inference.budgets.reconcile(
+            entry["id"],
+            ReconcileCharge(
+                charge_usd=value,
+                evidence_ref="Synthetic order test",
+                expected_revision=entry["budget"]["revision"],
+            ),
+        )
+
+    for entry in report["request_evidence"]:
+        if entry["endpoint"] == "large":
+            charge(entry, "0.004")
+        elif entry["phase"] == "measured":
+            charge(entry, "0.002")
+        else:
+            pending = entry
+
+    with operator(settings) as api:
+
+        def read():
+            return api.get(url(dataset) + "/changes", params=query).raise_for_status().json()
+
+        partial = read()["metrics"]
+        assert partial["recorded_usd"]["candidate"] is None
+        assert partial["warmup_usd"] == dict(baseline="0.004000", candidate=None, delta=None)
+        assert partial["measured_usd_per_correct"] == dict(
+            baseline="0.004000", candidate="0.002000", delta="-0.002000"
+        )
+        charge(pending, "0.028")
+        complete = read()
+        costs = complete["metrics"]
+        assert costs["usd_per_correct"] == dict(
+            baseline="0.005000", candidate="0.009000", delta="0.004000"
+        )
+        assert costs["measured_usd_per_correct"] == partial["measured_usd_per_correct"]
+        assert costs["warmup_usd"]["delta"] == "0.024000"
+        assert costs["measured_usd"] == dict(
+            baseline="0.016000", candidate="0.008000", delta="-0.008000"
+        )
+
+        async def check_mcp():
+            async with stdio(api, settings) as client:
+                pair = await tool(client, "compare_results", dataset_id=dataset, **query)
+                assert pair["metrics"] == costs and pair["model_requests_made"] == 0
+                history = await tool(client, "list_runs", kind="benchmark", dataset_id=dataset)
+                assert history["model_requests_made"] == 0
+                for row in history["items"][0]["rows"]:
+                    side = "baseline" if row["endpoint"] == "large" else "candidate"
+                    for key in ("measured_usd_per_correct", "measured_usd", "warmup_usd"):
+                        assert row[key] == costs[key][side]
+
+        asyncio.run(check_mcp())
+        latest = service.report(run)
+        entry = next(
+            e
+            for e in latest["request_evidence"]
+            if e["phase"] == "measured" and e["endpoint"] == "small"
+        )
+        charge(entry, "0.014")
+        corrected = read()["metrics"]
+        assert corrected["measured_usd_per_correct"]["delta"] == "0.001000"
+        assert corrected["warmup_usd"] == costs["warmup_usd"]
+    assert len(wire["requests"]) == 10
 
 
 def test_explain_same_score_across_runs(comparison, wire, settings):

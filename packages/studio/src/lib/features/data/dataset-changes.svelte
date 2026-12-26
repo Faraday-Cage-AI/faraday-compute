@@ -29,6 +29,7 @@
                       .map((row) => ({
                           run: run.id,
                           endpoint: row.endpoint,
+                          warmups: row.warmup_trials,
                           label: [
                               modelLabel(row.model || row.endpoint),
                               row.revision && displayRevision(row.revision),
@@ -130,6 +131,12 @@
                 response.candidate !== query.candidate ||
                 (response.metrics !== undefined &&
                     (response.cost_scope !== "recorded_model_charges" ||
+                        (response.metrics?.measured_usd !== undefined &&
+                            (!Number.isSafeInteger(left.warmups) ||
+                                left.warmups <= 0 ||
+                                left.warmups !== right.warmups ||
+                                left.warmups !==
+                                    response.warmup_trials_per_model)) ||
                         !validMetrics(
                             response.metrics,
                             response.counts,

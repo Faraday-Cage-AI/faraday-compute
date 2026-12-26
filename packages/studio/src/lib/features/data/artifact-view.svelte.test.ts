@@ -464,6 +464,68 @@ it("groups matching runs, keeps partial scores separate and opens the exact miss
     });
 });
 
+it("switches the price order without another request and keeps totals visible", async () => {
+    const row = {
+        ...run.rows[0],
+        warmup_trials: 1,
+        passed: 4,
+        planned_cases: 4,
+        completed_cases: 4,
+        pass_rate: 1,
+    };
+    const h = await show({
+        scores: [
+            {
+                ...run,
+                rows: [
+                    {
+                        ...row,
+                        model: "Small",
+                        endpoint: "small",
+                        recorded_usd: "0.036",
+                        usd_per_correct: "0.009",
+                        warmup_usd: "0.028",
+                        measured_usd: "0.008",
+                        measured_usd_per_correct: "0.002",
+                    },
+                    {
+                        ...row,
+                        model: "Large",
+                        endpoint: "large",
+                        recorded_usd: "0.02",
+                        usd_per_correct: "0.005",
+                        warmup_usd: "0.004",
+                        measured_usd: "0.016",
+                        measured_usd_per_correct: "0.004",
+                    },
+                ],
+            },
+        ],
+    });
+    const table = page.getByRole("table", { name: "Saved scores" });
+    await expect.element(table).toBeVisible();
+    const first = () => table.element().querySelector("tbody tr")?.textContent;
+    const calls = h.calls.length;
+    await page
+        .getByRole("combobox", { name: "Sort saved scores" })
+        .selectOptions("usd_per_correct");
+    expect(first()).toContain("Large");
+    const basis = page.getByRole("combobox", { name: "Request costs" });
+    await basis.selectOptions("measured");
+    for (const text of [
+        "Small",
+        "$0.008",
+        "Total $0.036",
+        "$0.002",
+        "With warm-up $0.009",
+    ])
+        expect(first()).toContain(text);
+    await basis.selectOptions("all");
+    expect(first()).toContain("Large");
+    expect(first()).not.toContain("With warm-up");
+    expect(h.calls).toHaveLength(calls);
+});
+
 it("points an empty benchmark history to training scores on this version", async () => {
     const h = await show({ scores: [] });
     await expect

@@ -22,6 +22,14 @@ unknown. Recorded charges include warm-ups when present and exclude shared
 infrastructure. Prompt searches show the original prompt only. Opening the
 history makes no model calls.
 
+For runs with warm-ups, choose **Request costs → After warm-up** to rank
+models by the charges for scored requests alone. Both the original total
+and its cost per correct answer stay visible.
+**Include warm-ups** restores the original prices. Both views use the same
+passing trials and include retries in the phase that incurred them. Switching
+views leaves tokens, accuracy and latency unchanged. This measures request
+charges only. It does not isolate GPU startup time or idle capacity.
+
 ## Compare prompts without reference answers
 
 Use **Reviews → Replies → Compare prompts** for tasks where a person should
@@ -437,6 +445,13 @@ Individual entries omit shared passes, task text and model output.
 Each entry in `metrics` has `baseline`, `candidate` and `delta` values.
 `pass_rate` uses fractions, latency uses milliseconds and USD values are
 decimal strings. If either measurement is unavailable, its delta is null.
+
+With warm-ups, saved scores and paired metrics also include `warmup_usd`,
+`measured_usd` and `measured_usd_per_correct`. A phase needs charges for
+all of its requests and a verified match to the saved trials. If a warm-up
+charge is pending, the scored price can still be available. Missing fields
+on older reports do not imply zero cost. Check both prices before choosing
+a model for short runs.
 
 ## Cover the whole split
 

@@ -1,4 +1,13 @@
-export interface DatasetScore {
+const phaseKeys = [
+    "warmup_usd",
+    "measured_usd",
+    "measured_usd_per_correct",
+] as const;
+type PhaseKey = (typeof phaseKeys)[number];
+
+export type CostBasis = "all" | "measured";
+
+export interface DatasetScore extends Partial<Record<PhaseKey, string | null>> {
     endpoint: string;
     model: string | null;
     revision: string | null;
@@ -80,7 +89,66 @@ export type MatchedMetrics = {
     tokens: Change<number>;
     recorded_usd: Change<string>;
     usd_per_correct: Change<string>;
-};
+} & Partial<Record<PhaseKey, Change<string>>>;
+
+// Check both the invoice split and the denominator. An unpriced warm-up can
+// coexist with a fully recorded set of scored requests (and vice versa).
+function validSplit(
+    total: string | null,
+    warmup: string | null | undefined,
+    measured: string | null | undefined,
+    unit: string | null | undefined,
+    passed: number,
+) {
+    for (const value of [total, warmup, measured, unit]) {
+        if (value === null) continue;
+        if (
+            typeof value !== "string" ||
+            !/^\d+(\.\d{1,12})?$/.test(value) ||
+            !Number.isFinite(Number(value))
+        )
+            return false;
+    }
+    if (measured != null && warmup != null) {
+        if (
+            total == null ||
+            Math.abs(Number(total) - Number(measured) - Number(warmup)) >
+                4 * Number.EPSILON * Number(total)
+        )
+            return false;
+    } else if (total != null && (warmup != null || measured != null))
+        return false;
+    if (measured == null || !passed) return unit === null;
+    const expected = Number(measured) / passed;
+    return (
+        unit != null &&
+        Math.abs(expected - Number(unit)) <= 5e-13 + Number.EPSILON * expected
+    );
+}
+
+export function savedCosts(row: DatasetScore, basis: CostBasis) {
+    if (basis === "all" || row.warmup_trials === 0) {
+        return {
+            recorded_usd: row.recorded_usd,
+            usd_per_correct: row.usd_per_correct,
+        };
+    }
+    if (
+        !row.complete ||
+        !validSplit(
+            row.recorded_usd,
+            row.warmup_usd,
+            row.measured_usd,
+            row.measured_usd_per_correct,
+            row.passed,
+        )
+    )
+        return { recorded_usd: null, usd_per_correct: null };
+    return {
+        recorded_usd: row.measured_usd,
+        usd_per_correct: row.measured_usd_per_correct,
+    };
+}
 
 // A stored comparison may come from an older operator. If it supplies
 // measurements, verify the shape and direction before showing a saving.
@@ -102,11 +170,12 @@ export function validMetrics(
             (counts.both_passed + counts.fixed) / trials
     )
         return false;
-    for (const name of metricKeys) {
+    const split = phaseKeys.some((key) => metrics[key] !== undefined);
+    for (const name of split ? [...metricKeys, ...phaseKeys] : metricKeys) {
         const pair = metrics[name];
         if (!pair) return false;
         const { baseline, candidate, delta } = pair;
-        const currency = name === "recorded_usd" || name === "usd_per_correct";
+        const currency = name.includes("usd");
         for (const value of [baseline, candidate, delta]) {
             if (value === null) continue;
             if (
@@ -132,7 +201,17 @@ export function validMetrics(
         )
             return false;
     }
-    return true;
+    if (!split) return true;
+    return (["baseline", "candidate"] as const).every((side) =>
+        validSplit(
+            metrics.recorded_usd[side],
+            metrics.warmup_usd?.[side],
+            metrics.measured_usd?.[side],
+            metrics.measured_usd_per_correct?.[side],
+            counts.both_passed +
+                (side === "baseline" ? counts.regressed : counts.fixed),
+        ),
+    );
 }
 
 const metricKeys = [
@@ -166,21 +245,28 @@ export function comparableScores(group: DatasetRun[]) {
 
 // Flatten only inside one verified task set. Keep the original run next to
 // its endpoint so reordering never changes the links or the selected pair.
-export function sortedScores(group: DatasetRun[], order: ScoreOrder) {
+export function sortedScores(
+    group: DatasetRun[],
+    order: ScoreOrder,
+    basis: CostBasis = "all",
+) {
     const scores = group.flatMap((run) =>
-        run.rows.map((row) => ({ run, row })),
+        run.rows.map((row) => ({ run, row, costs: savedCosts(row, basis) })),
     );
     if (order === "saved" || !comparableScores(group)) return scores;
-    const rank = (row: DatasetScore) => {
+    const rank = ({ row, costs }: (typeof scores)[number]) => {
         if (!row.complete) return Infinity;
-        const value = row[order];
+        const value =
+            order === "recorded_usd" || order === "usd_per_correct"
+                ? costs[order]
+                : row[order];
         if (value == null || value === "" || !Number.isFinite(Number(value)))
             return Infinity;
         return order === "pass_rate" ? -Number(value) : Number(value);
     };
     return scores.sort((a, b) => {
-        const left = rank(a.row),
-            right = rank(b.row);
+        const left = rank(a),
+            right = rank(b);
         return left === right ? 0 : left - right;
     });
 }

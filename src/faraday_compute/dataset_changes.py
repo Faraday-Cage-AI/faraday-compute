@@ -32,13 +32,16 @@ def _trials(report, endpoint, score):
 def _metrics(before, after):
     """Signed candidate minus baseline. Only use settled charges from the report snapshot."""
     result = {}
-    for key in ("pass_rate", "p50_ms", "p95_ms", "tokens", "recorded_usd", "usd_per_correct"):
+    charges = ["recorded_usd", "usd_per_correct"]
+    if before["warmup_trials"]:
+        charges.extend(("warmup_usd", "measured_usd", "measured_usd_per_correct"))
+    for key in ("pass_rate", "p50_ms", "p95_ms", "tokens", *charges):
         left, right = before[key], after[key]
         delta = None
         if left is not None and right is not None:
             if key == "pass_rate":
                 delta = (after["passed"] - before["passed"]) / before["planned_cases"]
-            elif key in {"recorded_usd", "usd_per_correct"}:
+            elif key in charges:
                 delta = format(Decimal(right) - Decimal(left), "f")
             elif key == "tokens":
                 delta = right - left
